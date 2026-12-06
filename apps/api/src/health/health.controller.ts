@@ -17,7 +17,7 @@ export class HealthController {
     };
   }
 
-  @Get(['health/ready', 'api/v1/health/ready'])
+  @Get(['health', 'api/v1/health', 'health/ready', 'api/v1/health/ready'])
   async getReady(
     @Req() req: RequestWithContext,
     @Res({ passthrough: true }) res: Response,

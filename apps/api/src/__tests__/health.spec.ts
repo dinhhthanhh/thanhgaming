@@ -87,12 +87,14 @@ describe('Health endpoints (/api/v1/health/* and /health/*)', () => {
       latencyMs: 3.4,
     });
 
-    const res = await request(app.getHttpServer()).get('/api/v1/health/ready').expect(200);
-    const parsed = ReadinessResponseSchema.safeParse(res.body);
-    expect(parsed.success).toBe(true);
-    if (parsed.success) {
-      expect(parsed.data.data.status).toBe('ready');
-      expect(parsed.data.data.checks.database.status).toBe('up');
+    for (const path of ['/health', '/api/v1/health', '/api/v1/health/ready']) {
+      const res = await request(app.getHttpServer()).get(path).expect(200);
+      const parsed = ReadinessResponseSchema.safeParse(res.body);
+      expect(parsed.success).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.data.status).toBe('ready');
+        expect(parsed.data.data.checks.database.status).toBe('up');
+      }
     }
   });
 

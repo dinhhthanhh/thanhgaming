@@ -16,17 +16,22 @@ describe('validateApiEnv', () => {
     expect(config.databaseUrl).toBeUndefined();
   });
 
-  it('recognizes a real PostgreSQL connection URL', () => {
+  it('recognizes a real PostgreSQL connection URL and merges FRONTEND_URL / ALLOWED_ORIGINS', () => {
     const config = validateApiEnv({
       NODE_ENV: 'test',
       PORT: '4100',
-      CORS_ORIGINS: 'http://localhost:3000, https://app.example.com',
+      FRONTEND_URL: 'https://minigame.vn/',
+      ALLOWED_ORIGINS: 'https://minigame.vn, https://www.minigame.vn/',
       DATABASE_URL: 'postgresql://postgres:localpass@127.0.0.1:5432/thanhgaming_test',
+      SUPABASE_URL: 'https://frubxhrlgmyalmhxbbxr.supabase.co',
     });
 
     expect(config.port).toBe(4100);
-    expect(config.corsOrigins).toEqual(['http://localhost:3000', 'https://app.example.com']);
+    expect(config.corsOrigins).toEqual(['https://minigame.vn', 'https://www.minigame.vn']);
     expect(config.isDatabaseConfigured).toBe(true);
+    expect(config.supabaseJwksUrl).toBe(
+      'https://frubxhrlgmyalmhxbbxr.supabase.co/auth/v1/.well-known/jwks.json',
+    );
   });
 
   it('rejects production startup when required secrets or URLs use placeholders without leaking secrets', () => {

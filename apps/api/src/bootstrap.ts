@@ -19,6 +19,8 @@ export function configureNestApp(app: INestApplication, envConfig: ApiEnvConfig)
 
   app.setGlobalPrefix('api/v1', {
     exclude: [
+      { path: 'health', method: RequestMethod.GET },
+      { path: 'api/v1/health', method: RequestMethod.GET },
       { path: 'health/live', method: RequestMethod.GET },
       { path: 'health/ready', method: RequestMethod.GET },
       { path: 'api/v1/health/live', method: RequestMethod.GET },
