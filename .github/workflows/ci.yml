@@ -16,18 +16,17 @@ jobs:
     name: Lint, Typecheck, Test & Build
     runs-on: ubuntu-latest
     env:
-      NODE_ENV: test
       DATABASE_URL: postgresql://USER:PASSWORD@HOST:6543/postgres?pgbouncer=true
       DIRECT_URL: postgresql://USER:PASSWORD@HOST:5432/postgres
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: 'pnpm'
@@ -51,6 +50,8 @@ jobs:
         run: pnpm typecheck
 
       - name: Run unit & integration tests
+        env:
+          NODE_ENV: test
         run: pnpm test
 
       - name: Build all packages and apps
