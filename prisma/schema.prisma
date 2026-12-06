@@ -1,0 +1,658 @@
+// Mini-game Tournament Platform — Prisma Schema (v1.1 Mode-first baseline)
+// Mapped from root `schema.sql`. PostgreSQL CHECK constraints, mode-invariance
+// triggers, partial indexes, and Supabase RLS policies live in
+// `prisma/sql/mode_invariants_and_rls.sql` to be appended into the initial migration
+// once PostgreSQL/Supabase credentials are provided.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum PlatformRole {
+  admin
+  super_admin
+
+  @@map("platform_role")
+}
+
+enum RoomVisibility {
+  private
+  unlisted
+  public
+
+  @@map("room_visibility")
+}
+
+enum RoomStatus {
+  draft
+  waiting
+  running
+  finished
+  cancelled
+  expired
+
+  @@map("room_status")
+}
+
+enum RoomMemberRole {
+  owner
+  co_host
+  referee
+  player
+  spectator
+
+  @@map("room_member_role")
+}
+
+enum RoomMemberStatus {
+  active
+  left
+  kicked
+  banned
+
+  @@map("room_member_status")
+}
+
+enum TournamentStatus {
+  draft
+  registration_open
+  ready
+  running
+  completed
+  cancelled
+
+  @@map("tournament_status")
+}
+
+enum PlayMode {
+  head_to_head
+  elimination
+  score_attack
+
+  @@map("play_mode")
+}
+
+enum ParticipantFormat {
+  solo
+  one_vs_one
+  two_vs_two
+  free_for_all
+  team_vs_team
+
+  @@map("participant_format")
+}
+
+enum GameExecutionModel {
+  server_authoritative_turn_based
+  server_authoritative_realtime
+  client_completion_verified
+  client_timed_verified
+
+  @@map("game_execution_model")
+}
+
+enum ResultValidationStrategy {
+  server_authoritative
+  seeded_action_replay
+  deterministic_replay
+  plausibility_checks
+
+  @@map("result_validation_strategy")
+}
+
+enum StageType {
+  head_to_head_bracket
+  completion_elimination
+  score_leaderboard
+
+  @@map("stage_type")
+}
+
+enum StageStatus {
+  draft
+  ready
+  countdown
+  running
+  paused
+  closing
+  completed
+  cancelled
+
+  @@map("stage_status")
+}
+
+enum ParticipantStatus {
+  registered
+  active
+  qualified
+  eliminated
+  withdrawn
+  disqualified
+
+  @@map("participant_status")
+}
+
+enum MatchStatus {
+  pending
+  ready
+  countdown
+  in_progress
+  completed
+  bye
+  cancelled
+
+  @@map("match_status")
+}
+
+enum MatchOutcome {
+  side_win
+  draw
+  forfeit
+  no_contest
+
+  @@map("match_outcome")
+}
+
+enum SessionScope {
+  participant
+  team
+  match
+
+  @@map("session_scope")
+}
+
+enum GameSessionStatus {
+  created
+  started
+  submitted
+  validated
+  rejected
+  expired
+  abandoned
+
+  @@map("game_session_status")
+}
+
+enum AttemptStatus {
+  created
+  started
+  submitted
+  validated
+  rejected
+  expired
+  abandoned
+
+  @@map("attempt_status")
+}
+
+model Player {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  authUserId       String?   @unique @map("auth_user_id") @db.Uuid
+  guestTokenHash   String?   @unique @map("guest_token_hash")
+  recoveryCodeHash String?   @unique @map("recovery_code_hash")
+  displayName      String    @map("display_name") @db.VarChar(32)
+  avatarUrl        String?   @map("avatar_url")
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  upgradedAt       DateTime? @map("upgraded_at") @db.Timestamptz(6)
+
+  ownedRooms               Room[]                  @relation("RoomOwner")
+  roomMemberships          RoomMember[]            @relation("PlayerRoomMemberships")
+  createdTournaments       Tournament[]            @relation("TournamentCreator")
+  tournamentParticipations TournamentParticipant[] @relation("PlayerTournamentParticipations")
+  adjudicatedResults       StageResult[]           @relation("StageResultAdjudicator")
+  auditLogs                AuditLog[]              @relation("AuditLogActor")
+
+  @@map("players")
+}
+
+model AdminRole {
+  id         String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  authUserId String       @map("auth_user_id") @db.Uuid
+  role       PlatformRole
+  grantedBy  String?      @map("granted_by") @db.Uuid
+  grantedAt  DateTime     @default(now()) @map("granted_at") @db.Timestamptz(6)
+  revokedAt  DateTime?    @map("revoked_at") @db.Timestamptz(6)
+
+  @@unique([authUserId, role])
+  @@index([authUserId], map: "admin_roles_user_idx")
+  @@map("admin_roles")
+}
+
+model Game {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  gameKey      String   @unique @map("game_key") @db.VarChar(80)
+  name         String   @db.VarChar(120)
+  description  String?
+  category     String?  @db.VarChar(60)
+  thumbnailUrl String?  @map("thumbnail_url")
+  isActive     Boolean  @default(false) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  versions GameVersion[]
+
+  @@map("games")
+}
+
+model GameVersion {
+  id                   String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  gameId               String                   @map("game_id") @db.Uuid
+  version              String                   @db.VarChar(40)
+  supportedPlayModes   PlayMode[]               @map("supported_play_modes")
+  supportedFormats     ParticipantFormat[]      @map("supported_formats")
+  executionModel       GameExecutionModel       @map("execution_model")
+  validationStrategy   ResultValidationStrategy @map("validation_strategy")
+  minPlayers           Int                      @default(1) @map("min_players")
+  maxPlayers           Int                      @default(1) @map("max_players")
+  rulesetSchema        Json                     @default("{}") @map("ruleset_schema")
+  requiresRealtimeSync Boolean                  @default(false) @map("requires_realtime_sync")
+  configSchema         Json                     @map("config_schema")
+  resultSchema         Json                     @map("result_schema")
+  defaultConfig        Json                     @default("{}") @map("default_config")
+  clientEntry          String                   @map("client_entry") @db.VarChar(200)
+  isPublished          Boolean                  @default(false) @map("is_published")
+  publishedAt          DateTime?                @map("published_at") @db.Timestamptz(6)
+  createdAt            DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  game     Game              @relation(fields: [gameId], references: [id], onDelete: Restrict)
+  stages   TournamentStage[]
+  sessions GameSession[]
+
+  @@unique([gameId, version])
+  @@index([gameId, isPublished], map: "game_versions_published_idx")
+  @@index([supportedPlayModes], type: Gin, map: "game_versions_play_modes_gin_idx")
+  @@index([supportedFormats], type: Gin, map: "game_versions_formats_gin_idx")
+  @@map("game_versions")
+}
+
+model Room {
+  id              String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  roomCode        String         @unique @map("room_code") @db.VarChar(12)
+  name            String         @db.VarChar(120)
+  description     String?
+  visibility      RoomVisibility @default(private)
+  passwordHash    String?        @map("password_hash")
+  ownerPlayerId   String         @map("owner_player_id") @db.Uuid
+  playMode        PlayMode       @map("play_mode")
+  status          RoomStatus     @default(waiting)
+  maxPlayers      Int            @default(100) @map("max_players")
+  allowGuests     Boolean        @default(true) @map("allow_guests")
+  allowSpectators Boolean        @default(true) @map("allow_spectators")
+  settings        Json           @default("{}")
+  expiresAt       DateTime?      @map("expires_at") @db.Timestamptz(6)
+  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  closedAt        DateTime?      @map("closed_at") @db.Timestamptz(6)
+
+  owner      Player       @relation("RoomOwner", fields: [ownerPlayerId], references: [id], onDelete: Restrict)
+  members    RoomMember[]
+  tournament Tournament?
+  auditLogs  AuditLog[]
+
+  @@index([ownerPlayerId, createdAt(sort: Desc)], map: "rooms_owner_idx")
+  @@index([visibility, status, createdAt(sort: Desc)], map: "rooms_visibility_status_idx")
+  @@map("rooms")
+}
+
+model RoomMember {
+  id          String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  roomId      String           @map("room_id") @db.Uuid
+  playerId    String           @map("player_id") @db.Uuid
+  role        RoomMemberRole   @default(player)
+  status      RoomMemberStatus @default(active)
+  isReady     Boolean          @default(false) @map("is_ready")
+  connectedAt DateTime?        @map("connected_at") @db.Timestamptz(6)
+  lastSeenAt  DateTime?        @map("last_seen_at") @db.Timestamptz(6)
+  joinedAt    DateTime         @default(now()) @map("joined_at") @db.Timestamptz(6)
+  leftAt      DateTime?        @map("left_at") @db.Timestamptz(6)
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  room   Room   @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  player Player @relation("PlayerRoomMemberships", fields: [playerId], references: [id], onDelete: Restrict)
+
+  @@unique([roomId, playerId])
+  @@index([roomId, status, role], map: "room_members_room_status_idx")
+  @@index([playerId, joinedAt(sort: Desc)], map: "room_members_player_idx")
+  @@map("room_members")
+}
+
+model Tournament {
+  id                   String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  roomId               String           @unique @map("room_id") @db.Uuid
+  title                String           @db.VarChar(160)
+  description          String?
+  playMode             PlayMode         @map("play_mode")
+  status               TournamentStatus @default(draft)
+  registrationOpensAt  DateTime?        @map("registration_opens_at") @db.Timestamptz(6)
+  registrationClosesAt DateTime?        @map("registration_closes_at") @db.Timestamptz(6)
+  startedAt            DateTime?        @map("started_at") @db.Timestamptz(6)
+  completedAt          DateTime?        @map("completed_at") @db.Timestamptz(6)
+  createdByPlayerId    String           @map("created_by_player_id") @db.Uuid
+  createdAt            DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  room         Room                    @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  createdBy    Player                  @relation("TournamentCreator", fields: [createdByPlayerId], references: [id], onDelete: Restrict)
+  stages       TournamentStage[]
+  participants TournamentParticipant[]
+  auditLogs    AuditLog[]
+
+  @@index([status, createdAt(sort: Desc)], map: "tournaments_status_idx")
+  @@map("tournaments")
+}
+
+model TournamentStage {
+  id                String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tournamentId      String            @map("tournament_id") @db.Uuid
+  stageNumber       Int               @map("stage_number")
+  name              String            @db.VarChar(160)
+  gameVersionId     String            @map("game_version_id") @db.Uuid
+  stageType         StageType         @map("stage_type")
+  playMode          PlayMode          @map("play_mode")
+  participantFormat ParticipantFormat @map("participant_format")
+  durationSeconds   Int               @map("duration_seconds")
+  maxAttempts       Int               @default(1) @map("max_attempts") @db.SmallInt
+  gameConfig        Json              @default("{}") @map("game_config")
+  scoringRule       Json              @map("scoring_rule")
+  advancementRule   Json              @map("advancement_rule")
+  tieBreakRule      Json              @default("{\"policy\":\"strict_quota\"}") @map("tie_break_rule")
+  status            StageStatus       @default(draft)
+  configVersion     Int               @default(1) @map("config_version")
+  configLockedAt    DateTime?         @map("config_locked_at") @db.Timestamptz(6)
+  scheduledStartAt  DateTime?         @map("scheduled_start_at") @db.Timestamptz(6)
+  startedAt         DateTime?         @map("started_at") @db.Timestamptz(6)
+  deadlineAt        DateTime?         @map("deadline_at") @db.Timestamptz(6)
+  pausedAt          DateTime?         @map("paused_at") @db.Timestamptz(6)
+  completedAt       DateTime?         @map("completed_at") @db.Timestamptz(6)
+  createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tournament   Tournament         @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  gameVersion  GameVersion        @relation(fields: [gameVersionId], references: [id], onDelete: Restrict)
+  participants StageParticipant[]
+  teams        Team[]
+  matches      Match[]
+  sessions     GameSession[]
+  results      StageResult[]
+  auditLogs    AuditLog[]
+
+  @@unique([tournamentId, stageNumber])
+  @@index([tournamentId, stageNumber], map: "tournament_stages_order_idx")
+  @@index([status, scheduledStartAt], map: "tournament_stages_status_idx")
+  @@map("tournament_stages")
+}
+
+model TournamentParticipant {
+  id           String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tournamentId String            @map("tournament_id") @db.Uuid
+  playerId     String            @map("player_id") @db.Uuid
+  status       ParticipantStatus @default(registered)
+  seed         Int?
+  totalPoints  Decimal           @default(0) @map("total_points") @db.Decimal(14, 3)
+  finalRank    Int?              @map("final_rank")
+  joinedAt     DateTime          @default(now()) @map("joined_at") @db.Timestamptz(6)
+
+  tournament        Tournament         @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  player            Player             @relation("PlayerTournamentParticipations", fields: [playerId], references: [id], onDelete: Restrict)
+  stageParticipants StageParticipant[]
+
+  @@unique([tournamentId, playerId])
+  @@index([tournamentId, finalRank], map: "tournament_participants_rank_idx")
+  @@index([tournamentId, status], map: "tournament_participants_status_idx")
+  @@map("tournament_participants")
+}
+
+model StageParticipant {
+  id                      String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  stageId                 String            @map("stage_id") @db.Uuid
+  tournamentParticipantId String            @map("tournament_participant_id") @db.Uuid
+  status                  ParticipantStatus @default(active)
+  seed                    Int?
+  qualifiedAt             DateTime?         @map("qualified_at") @db.Timestamptz(6)
+  eliminatedAt            DateTime?         @map("eliminated_at") @db.Timestamptz(6)
+  eliminationReason       String?           @map("elimination_reason") @db.VarChar(80)
+  createdAt               DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  stage                 TournamentStage       @relation(fields: [stageId], references: [id], onDelete: Cascade)
+  tournamentParticipant TournamentParticipant @relation(fields: [tournamentParticipantId], references: [id], onDelete: Cascade)
+  teamMemberships       TeamMember[]
+  matchSides            MatchSide[]
+  ownedSessions         GameSession[]         @relation("SessionParticipant")
+  activeTurnSessions    GameSession[]         @relation("SessionTurnParticipant")
+  actionEvents          GameActionEvent[]
+  stageResults          StageResult[]
+
+  @@unique([stageId, tournamentParticipantId])
+  @@index([stageId, status], map: "stage_participants_status_idx")
+  @@map("stage_participants")
+}
+
+model Team {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  stageId   String   @map("stage_id") @db.Uuid
+  name      String   @db.VarChar(80)
+  seed      Int?
+  isLocked  Boolean  @default(false) @map("is_locked")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  stage      TournamentStage @relation(fields: [stageId], references: [id], onDelete: Cascade)
+  members    TeamMember[]
+  matchSides MatchSide[]
+  sessions   GameSession[]
+
+  @@unique([id, stageId])
+  @@map("teams")
+}
+
+model TeamMember {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  teamId             String   @map("team_id") @db.Uuid
+  stageId            String   @map("stage_id") @db.Uuid
+  stageParticipantId String   @map("stage_participant_id") @db.Uuid
+  joinedAt           DateTime @default(now()) @map("joined_at") @db.Timestamptz(6)
+
+  team             Team             @relation(fields: [teamId, stageId], references: [id, stageId], onDelete: Cascade)
+  stageParticipant StageParticipant @relation(fields: [stageParticipantId], references: [id], onDelete: Cascade)
+
+  @@unique([stageId, stageParticipantId])
+  @@index([teamId], map: "team_members_team_idx")
+  @@map("team_members")
+}
+
+model Match {
+  id               String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  stageId          String        @map("stage_id") @db.Uuid
+  roundNumber      Int           @map("round_number")
+  matchNumber      Int           @map("match_number")
+  status           MatchStatus   @default(pending)
+  winnerSideNo     Int?          @map("winner_side_no") @db.SmallInt
+  outcome          MatchOutcome?
+  endReason        String?       @map("end_reason") @db.VarChar(80)
+  scheduledStartAt DateTime?     @map("scheduled_start_at") @db.Timestamptz(6)
+  startedAt        DateTime?     @map("started_at") @db.Timestamptz(6)
+  completedAt      DateTime?     @map("completed_at") @db.Timestamptz(6)
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  stage    TournamentStage @relation(fields: [stageId], references: [id], onDelete: Cascade)
+  sides    MatchSide[]
+  sessions GameSession[]
+
+  @@unique([stageId, roundNumber, matchNumber])
+  @@index([stageId, roundNumber, matchNumber], map: "matches_stage_round_idx")
+  @@map("matches")
+}
+
+model MatchSide {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  matchId            String   @map("match_id") @db.Uuid
+  sideNo             Int      @map("side_no") @db.SmallInt
+  stageParticipantId String?  @map("stage_participant_id") @db.Uuid
+  teamId             String?  @map("team_id") @db.Uuid
+  score              Decimal? @db.Decimal(14, 3)
+  isWinner           Boolean  @default(false) @map("is_winner")
+
+  match            Match             @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  stageParticipant StageParticipant? @relation(fields: [stageParticipantId], references: [id], onDelete: Restrict)
+  team             Team?             @relation(fields: [teamId], references: [id], onDelete: Restrict)
+
+  @@unique([matchId, sideNo])
+  @@index([stageParticipantId], map: "match_sides_participant_idx")
+  @@index([teamId], map: "match_sides_team_idx")
+  @@map("match_sides")
+}
+
+model GameSession {
+  id                     String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  stageId                String            @map("stage_id") @db.Uuid
+  scope                  SessionScope
+  stageParticipantId     String?           @map("stage_participant_id") @db.Uuid
+  teamId                 String?           @map("team_id") @db.Uuid
+  matchId                String?           @map("match_id") @db.Uuid
+  gameVersionId          String            @map("game_version_id") @db.Uuid
+  publicSeed             Json?             @map("public_seed")
+  privateContext         Json              @default("{}") @map("private_context")
+  publicConfig           Json              @default("{}") @map("public_config")
+  status                 GameSessionStatus @default(created)
+  authoritativeState     Json?             @map("authoritative_state")
+  stateVersion           Int               @default(0) @map("state_version")
+  turnStageParticipantId String?           @map("turn_stage_participant_id") @db.Uuid
+  turnDeadlineAt         DateTime?         @map("turn_deadline_at") @db.Timestamptz(6)
+  stateHash              String?           @map("state_hash") @db.VarChar(128)
+  startedAt              DateTime?         @map("started_at") @db.Timestamptz(6)
+  deadlineAt             DateTime?         @map("deadline_at") @db.Timestamptz(6)
+  submittedAt            DateTime?         @map("submitted_at") @db.Timestamptz(6)
+  createdAt              DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  stage                TournamentStage   @relation(fields: [stageId], references: [id], onDelete: Cascade)
+  stageParticipant     StageParticipant? @relation("SessionParticipant", fields: [stageParticipantId], references: [id], onDelete: Cascade)
+  team                 Team?             @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  match                Match?            @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  gameVersion          GameVersion       @relation(fields: [gameVersionId], references: [id], onDelete: Restrict)
+  turnStageParticipant StageParticipant? @relation("SessionTurnParticipant", fields: [turnStageParticipantId], references: [id], onDelete: SetNull)
+  actionEvents         GameActionEvent[]
+  attempts             GameAttempt[]
+
+  @@index([stageId, status], map: "game_sessions_stage_status_idx")
+  @@index([stageParticipantId], map: "game_sessions_participant_idx")
+  @@map("game_sessions")
+}
+
+model GameActionEvent {
+  id                      String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sessionId               String   @map("session_id") @db.Uuid
+  sequenceNumber          Int      @map("sequence_number")
+  actorStageParticipantId String   @map("actor_stage_participant_id") @db.Uuid
+  idempotencyKey          String   @map("idempotency_key") @db.Uuid
+  expectedStateVersion    Int      @map("expected_state_version")
+  resultingStateVersion   Int      @map("resulting_state_version")
+  actionType              String   @map("action_type") @db.VarChar(80)
+  actionPayload           Json     @map("action_payload")
+  resultingStateHash      String?  @map("resulting_state_hash") @db.VarChar(128)
+  createdAt               DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  session               GameSession      @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  actorStageParticipant StageParticipant @relation(fields: [actorStageParticipantId], references: [id], onDelete: Restrict)
+
+  @@unique([sessionId, sequenceNumber])
+  @@unique([sessionId, idempotencyKey])
+  @@index([sessionId, sequenceNumber], map: "game_action_events_session_idx")
+  @@map("game_action_events")
+}
+
+model GameAttempt {
+  id                String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sessionId         String        @map("session_id") @db.Uuid
+  attemptNumber     Int           @map("attempt_number") @db.SmallInt
+  idempotencyKey    String        @unique @map("idempotency_key") @db.Uuid
+  status            AttemptStatus @default(created)
+  rawSubmission     Json?         @map("raw_submission")
+  validatedResult   Json?         @map("validated_result")
+  normalizedMetrics Json?         @map("normalized_metrics")
+  score             Decimal?      @db.Decimal(14, 3)
+  elapsedMs         Int?          @map("elapsed_ms")
+  validationCode    String?       @map("validation_code") @db.VarChar(80)
+  validationMessage String?       @map("validation_message")
+  startedAt         DateTime?     @map("started_at") @db.Timestamptz(6)
+  submittedAt       DateTime?     @map("submitted_at") @db.Timestamptz(6)
+  serverReceivedAt  DateTime?     @map("server_received_at") @db.Timestamptz(6)
+  validatedAt       DateTime?     @map("validated_at") @db.Timestamptz(6)
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  session GameSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, attemptNumber])
+  @@index([sessionId, status], map: "game_attempts_session_status_idx")
+  @@index([serverReceivedAt], map: "game_attempts_received_idx")
+  @@map("game_attempts")
+}
+
+model StageResult {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  stageId            String   @map("stage_id") @db.Uuid
+  stageParticipantId String   @map("stage_participant_id") @db.Uuid
+  rank               Int
+  score              Decimal? @db.Decimal(14, 3)
+  metrics            Json     @default("{}")
+  qualified          Boolean  @default(false)
+  resultStatus       String   @default("VALID") @map("result_status") @db.VarChar(24)
+  tieBreakSnapshot   Json     @default("{}") @map("tie_break_snapshot")
+  adjudicatedBy      String?  @map("adjudicated_by") @db.Uuid
+  adjudicatedAt      DateTime @default(now()) @map("adjudicated_at") @db.Timestamptz(6)
+
+  stage            TournamentStage  @relation(fields: [stageId], references: [id], onDelete: Cascade)
+  stageParticipant StageParticipant @relation(fields: [stageParticipantId], references: [id], onDelete: Cascade)
+  adjudicator      Player?          @relation("StageResultAdjudicator", fields: [adjudicatedBy], references: [id], onDelete: SetNull)
+
+  @@unique([stageId, stageParticipantId])
+  @@unique([stageId, rank])
+  @@index([stageId, rank], map: "stage_results_leaderboard_idx")
+  @@index([stageId, qualified, rank], map: "stage_results_qualified_idx")
+  @@map("stage_results")
+}
+
+model AuditLog {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  actorPlayerId   String?  @map("actor_player_id") @db.Uuid
+  actorAuthUserId String?  @map("actor_auth_user_id") @db.Uuid
+  actorType       String   @map("actor_type") @db.VarChar(24)
+  roomId          String?  @map("room_id") @db.Uuid
+  tournamentId    String?  @map("tournament_id") @db.Uuid
+  stageId         String?  @map("stage_id") @db.Uuid
+  action          String   @db.VarChar(100)
+  reason          String?
+  metadata        Json     @default("{}")
+  requestId       String?  @map("request_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  actorPlayer Player?          @relation("AuditLogActor", fields: [actorPlayerId], references: [id], onDelete: SetNull)
+  room        Room?            @relation(fields: [roomId], references: [id], onDelete: SetNull)
+  tournament  Tournament?      @relation(fields: [tournamentId], references: [id], onDelete: SetNull)
+  stage       TournamentStage? @relation(fields: [stageId], references: [id], onDelete: SetNull)
+
+  @@index([roomId, createdAt(sort: Desc)], map: "audit_logs_room_created_idx")
+  @@index([actorPlayerId, createdAt(sort: Desc)], map: "audit_logs_actor_created_idx")
+  @@index([action, createdAt(sort: Desc)], map: "audit_logs_action_created_idx")
+  @@map("audit_logs")
+}
+
+model OutboxEvent {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  aggregateType   String    @map("aggregate_type") @db.VarChar(50)
+  aggregateId     String    @map("aggregate_id") @db.Uuid
+  eventType       String    @map("event_type") @db.VarChar(100)
+  payload         Json
+  occurredAt      DateTime  @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  publishedAt     DateTime? @map("published_at") @db.Timestamptz(6)
+  publishAttempts Int       @default(0) @map("publish_attempts")
+  lastError       String?   @map("last_error")
+
+  @@index([publishedAt, occurredAt], map: "outbox_events_pending_idx")
+  @@map("outbox_events")
+}

@@ -1,0 +1,459 @@
+openapi: 3.1.0
+info:
+  title: Mini-game Tournament Platform API
+  version: 1.1.0
+  description: Baseline API contract for the MVP. See API_SPEC.md for workflow and authorization semantics.
+servers:
+  - url: https://api.example.com/api/v1
+    description: Replace with the deployed API base URL
+security:
+  - bearerAuth: []
+paths:
+  /me:
+    get:
+      operationId: getMe
+      summary: Get current account or guest identity
+      responses:
+        '200':
+          description: Current identity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlayerResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /play-modes:
+    get:
+      operationId: listPlayModes
+      summary: List the three creation modes
+      security: []
+      responses:
+        '200':
+          description: Supported play modes
+          content:
+            application/json:
+              schema: { type: object, properties: { data: { type: array, items: { type: object } } } }
+  /games:
+    get:
+      operationId: listGames
+      summary: List published games compatible with the selected play mode
+      security: []
+      parameters:
+        - in: query
+          name: playMode
+          required: true
+          schema: { type: string, enum: [head_to_head, elimination, score_attack] }
+        - in: query
+          name: cursor
+          schema: { type: string }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Game catalog page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GameListResponse' }
+  /rooms:
+    post:
+      operationId: createRoom
+      summary: Create a room (account required)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateRoomRequest' }
+      responses:
+        '201':
+          description: Room created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RoomResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /rooms/join:
+    post:
+      operationId: joinRoom
+      summary: Join by room code as guest or account
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [roomCode, displayName]
+              properties:
+                roomCode: { type: string, minLength: 6, maxLength: 12 }
+                password: { type: string, maxLength: 128 }
+                displayName: { type: string, minLength: 1, maxLength: 32 }
+      responses:
+        '200':
+          description: Joined room; may set guest session cookie
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JoinRoomResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /rooms/{roomId}:
+    get:
+      operationId: getRoom
+      summary: Get room summary
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+      responses:
+        '200':
+          description: Room summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RoomResponse' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /rooms/{roomId}/snapshot:
+    get:
+      operationId: getRoomSnapshot
+      summary: Get authoritative room state for reconnect
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+      responses:
+        '200':
+          description: Authoritative room snapshot
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RoomSnapshotResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /rooms/{roomId}/tournament:
+    post:
+      operationId: createTournament
+      summary: Create the room's tournament (one tournament per room in MVP)
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string, minLength: 1, maxLength: 160 }
+                description: { type: string, maxLength: 2000 }
+      responses:
+        '201':
+          description: Tournament created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TournamentResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /tournaments/{tournamentId}/stages:
+    post:
+      operationId: createStage
+      summary: Add a stage to a draft tournament
+      parameters:
+        - $ref: '#/components/parameters/TournamentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateStageRequest' }
+      responses:
+        '201':
+          description: Stage created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StageResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /matches/{matchId}/actions:
+    post:
+      operationId: submitMatchAction
+      summary: Submit an authoritative head-to-head game action
+      parameters:
+        - name: matchId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedStateVersion, action]
+              properties:
+                expectedStateVersion: { type: integer, minimum: 0 }
+                action: { type: object, additionalProperties: true }
+      responses:
+        '200': { description: Accepted action and new authoritative state }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /tournaments/{tournamentId}/validate:
+    post:
+      operationId: validateTournament
+      summary: Validate tournament and calculate advancement preview
+      parameters:
+        - $ref: '#/components/parameters/TournamentId'
+      responses:
+        '200':
+          description: Validation result and stage preview
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid: { type: boolean }
+                  errors: { type: array, items: { type: object } }
+                  stagePreviews: { type: array, items: { type: object } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /stages/{stageId}/start:
+    post:
+      operationId: startStage
+      summary: Lock stage and start countdown
+      parameters:
+        - $ref: '#/components/parameters/StageId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                countdownSeconds: { type: integer, minimum: 0, maximum: 60, default: 10 }
+      responses:
+        '202':
+          description: Stage countdown scheduled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StageResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /stages/{stageId}/leaderboard:
+    get:
+      operationId: getStageLeaderboard
+      summary: Get provisional or final leaderboard
+      parameters:
+        - $ref: '#/components/parameters/StageId'
+        - in: query
+          name: cursor
+          schema: { type: string }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        '200':
+          description: Leaderboard page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LeaderboardResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /stages/{stageId}/finalize:
+    post:
+      operationId: finalizeStage
+      summary: Finalize stage rankings and advance qualified players
+      parameters:
+        - $ref: '#/components/parameters/StageId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Final stage result; safe to retry
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StageResultSummary' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    RoomId:
+      in: path
+      name: roomId
+      required: true
+      schema: { type: string, format: uuid }
+    TournamentId:
+      in: path
+      name: tournamentId
+      required: true
+      schema: { type: string, format: uuid }
+    StageId:
+      in: path
+      name: stageId
+      required: true
+      schema: { type: string, format: uuid }
+    IdempotencyKey:
+      in: header
+      name: Idempotency-Key
+      required: false
+      schema: { type: string, format: uuid }
+  schemas:
+    ApiError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details: { type: object, additionalProperties: true }
+            requestId: { type: string, format: uuid }
+    Player:
+      type: object
+      required: [id, displayName, isGuest]
+      properties:
+        id: { type: string, format: uuid }
+        displayName: { type: string }
+        avatarUrl: { type: string, format: uri, nullable: true }
+        isGuest: { type: boolean }
+    PlayerResponse:
+      type: object
+      properties:
+        data: { $ref: '#/components/schemas/Player' }
+    CreateRoomRequest:
+      type: object
+      required: [playMode, name]
+      properties:
+        playMode: { type: string, enum: [head_to_head, elimination, score_attack] }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: string, maxLength: 2000 }
+        visibility: { type: string, enum: [private, unlisted, public], default: private }
+        password: { type: string, maxLength: 128 }
+        maxPlayers: { type: integer, minimum: 1, maximum: 10000, default: 100 }
+        allowGuests: { type: boolean, default: true }
+        allowSpectators: { type: boolean, default: true }
+    Room:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        roomCode: { type: string }
+        name: { type: string }
+        playMode: { type: string, enum: [head_to_head, elimination, score_attack] }
+        visibility: { type: string }
+        status: { type: string }
+        maxPlayers: { type: integer }
+        activePlayers: { type: integer }
+    RoomResponse:
+      type: object
+      properties:
+        data: { $ref: '#/components/schemas/Room' }
+    JoinRoomResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            room: { $ref: '#/components/schemas/Room' }
+            player: { $ref: '#/components/schemas/Player' }
+    RoomSnapshotResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            room: { $ref: '#/components/schemas/Room' }
+            members: { type: array, items: { type: object } }
+            tournament: { type: object, nullable: true }
+            currentStage: { type: object, nullable: true }
+            serverNow: { type: string, format: date-time }
+    GameListResponse:
+      type: object
+      properties:
+        data: { type: array, items: { type: object } }
+        nextCursor: { type: string, nullable: true }
+    TournamentResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            title: { type: string }
+            status: { type: string }
+    CreateStageRequest:
+      type: object
+      required: [name, stageNumber, gameVersionId, stageType, participantFormat, durationSeconds, gameConfig, scoringRule, advancementRule]
+      properties:
+        name: { type: string, maxLength: 160 }
+        stageNumber: { type: integer, minimum: 1 }
+        gameVersionId: { type: string, format: uuid }
+        stageType: { type: string, enum: [head_to_head_bracket, completion_elimination, score_leaderboard] }
+        participantFormat: { type: string, enum: [solo, one_vs_one, two_vs_two, free_for_all, team_vs_team] }
+        durationSeconds: { type: integer, minimum: 5, maximum: 86400 }
+        maxAttempts: { type: integer, minimum: 1, maximum: 20, default: 1 }
+        gameConfig: { type: object, additionalProperties: true }
+        scoringRule: { type: object, additionalProperties: true }
+        advancementRule: { type: object, additionalProperties: true }
+        tieBreakRule: { type: object, additionalProperties: true }
+    StageResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            stageNumber: { type: integer }
+            status: { type: string }
+            scheduledStartAt: { type: string, format: date-time, nullable: true }
+            deadlineAt: { type: string, format: date-time, nullable: true }
+    LeaderboardResponse:
+      type: object
+      properties:
+        data: { type: array, items: { type: object } }
+        nextCursor: { type: string, nullable: true }
+        totalCount: { type: integer }
+    StageResultSummary:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            stageId: { type: string, format: uuid }
+            qualifiedCount: { type: integer }
+            eliminatedCount: { type: integer }
+            nextStageId: { type: string, format: uuid, nullable: true }
+  responses:
+    BadRequest:
+      description: Bad request
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    Unauthorized:
+      description: Unauthorized
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    Forbidden:
+      description: Forbidden
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    Conflict:
+      description: Conflict
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    Unprocessable:
+      description: Unprocessable entity
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    RateLimited:
+      description: Too many requests
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
