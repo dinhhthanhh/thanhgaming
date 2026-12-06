@@ -1,16 +1,28 @@
 import { PLAY_MODE_CATALOG, type PlayMode, type PlayModeDescriptor } from '@thanhgaming/contracts';
 import { z } from 'zod';
 
+const OptionalTrimmedString = z
+  .string()
+  .optional()
+  .transform((val) => {
+    const trimmed = val?.trim();
+    return trimmed && trimmed.length > 0 ? trimmed : undefined;
+  });
+
+const OptionalUrlSchema = OptionalTrimmedString.pipe(z.string().url().optional());
+
 const WebEnvSchema = z.object({
-  NEXT_PUBLIC_APP_URL: z.string().url().default('http://localhost:3000'),
-  NEXT_PUBLIC_API_URL: z.string().url().optional(),
-  NEXT_PUBLIC_API_BASE_URL: z.string().url().optional(),
-  NEXT_PUBLIC_WS_URL: z.string().url().optional(),
-  NEXT_PUBLIC_SOCKET_URL: z.string().url().optional(),
-  NEXT_PUBLIC_SUPABASE_URL: z.string().url().optional(),
-  NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().optional(),
-  NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: z.string().optional(),
-  NEXT_PUBLIC_TURNSTILE_SITE_KEY: z.string().optional(),
+  NEXT_PUBLIC_APP_URL: OptionalTrimmedString.default('http://localhost:3000').pipe(
+    z.string().url(),
+  ),
+  NEXT_PUBLIC_API_URL: OptionalUrlSchema,
+  NEXT_PUBLIC_API_BASE_URL: OptionalUrlSchema,
+  NEXT_PUBLIC_WS_URL: OptionalUrlSchema,
+  NEXT_PUBLIC_SOCKET_URL: OptionalUrlSchema,
+  NEXT_PUBLIC_SUPABASE_URL: OptionalUrlSchema,
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: OptionalTrimmedString,
+  NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: OptionalTrimmedString,
+  NEXT_PUBLIC_TURNSTILE_SITE_KEY: OptionalTrimmedString,
 });
 
 export interface WebPublicEnv {
@@ -24,13 +36,12 @@ export interface WebPublicEnv {
 }
 
 function isPlaceholder(value: string | undefined): boolean {
-  if (!value || value.trim().length === 0) {
+  if (!value) {
     return true;
   }
   return (
     value.includes('YOUR_PROJECT.supabase.co') ||
-    value.includes('YOUR_SUPABASE_PUBLISHABLE_OR_ANON_KEY') ||
-    value.includes('YOUR_SUPABASE_PUBLISHABLE_KEY') ||
+    value.includes('YOUR_SUPABASE_PUBLISHABLE') ||
     value === 'your_site_key'
   );
 }
@@ -41,20 +52,7 @@ function normalizeApiBaseUrl(rawUrl: string): string {
 }
 
 export function validateWebEnv(rawEnv: Record<string, string | undefined>): WebPublicEnv {
-  const cleaned: Record<string, string | undefined> = {
-    NEXT_PUBLIC_APP_URL: rawEnv['NEXT_PUBLIC_APP_URL']?.trim() || undefined,
-    NEXT_PUBLIC_API_URL: rawEnv['NEXT_PUBLIC_API_URL']?.trim() || undefined,
-    NEXT_PUBLIC_API_BASE_URL: rawEnv['NEXT_PUBLIC_API_BASE_URL']?.trim() || undefined,
-    NEXT_PUBLIC_WS_URL: rawEnv['NEXT_PUBLIC_WS_URL']?.trim() || undefined,
-    NEXT_PUBLIC_SOCKET_URL: rawEnv['NEXT_PUBLIC_SOCKET_URL']?.trim() || undefined,
-    NEXT_PUBLIC_SUPABASE_URL: rawEnv['NEXT_PUBLIC_SUPABASE_URL']?.trim() || undefined,
-    NEXT_PUBLIC_SUPABASE_ANON_KEY: rawEnv['NEXT_PUBLIC_SUPABASE_ANON_KEY']?.trim() || undefined,
-    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:
-      rawEnv['NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY']?.trim() || undefined,
-    NEXT_PUBLIC_TURNSTILE_SITE_KEY: rawEnv['NEXT_PUBLIC_TURNSTILE_SITE_KEY']?.trim() || undefined,
-  };
-
-  const parsed = WebEnvSchema.safeParse(cleaned);
+  const parsed = WebEnvSchema.safeParse(rawEnv);
   if (!parsed.success) {
     const details = parsed.error.issues
       .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
@@ -62,45 +60,45 @@ export function validateWebEnv(rawEnv: Record<string, string | undefined>): WebP
     throw new Error(`Invalid web public environment configuration (${details})`);
   }
 
+  const env = parsed.data;
   const rawApi =
-    parsed.data.NEXT_PUBLIC_API_BASE_URL ??
-    parsed.data.NEXT_PUBLIC_API_URL ??
-    'http://localhost:4000/api/v1';
-
-  const rawSocket =
-    parsed.data.NEXT_PUBLIC_WS_URL ?? parsed.data.NEXT_PUBLIC_SOCKET_URL ?? 'http://localhost:4000';
-
-  const resolvedPublishableKey =
-    parsed.data.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? parsed.data.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
-  const supabaseConfigured =
-    !isPlaceholder(parsed.data.NEXT_PUBLIC_SUPABASE_URL) && !isPlaceholder(resolvedPublishableKey);
+    env.NEXT_PUBLIC_API_BASE_URL ?? env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
+  const rawSocket = env.NEXT_PUBLIC_WS_URL ?? env.NEXT_PUBLIC_SOCKET_URL ?? 'http://localhost:4000';
+  const publishableKey =
+    env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const isSupabaseConfigured =
+    !isPlaceholder(env.NEXT_PUBLIC_SUPABASE_URL) && !isPlaceholder(publishableKey);
 
   return {
-    appUrl: parsed.data.NEXT_PUBLIC_APP_URL.replace(/\/+$/, ''),
+    appUrl: env.NEXT_PUBLIC_APP_URL.replace(/\/+$/, ''),
     apiBaseUrl: normalizeApiBaseUrl(rawApi),
     socketUrl: rawSocket.replace(/\/+$/, ''),
-    supabaseUrl: supabaseConfigured ? parsed.data.NEXT_PUBLIC_SUPABASE_URL : undefined,
-    supabasePublishableKey: supabaseConfigured ? resolvedPublishableKey : undefined,
-    isSupabaseConfigured: supabaseConfigured,
-    turnstileSiteKey: !isPlaceholder(parsed.data.NEXT_PUBLIC_TURNSTILE_SITE_KEY)
-      ? parsed.data.NEXT_PUBLIC_TURNSTILE_SITE_KEY
+    supabaseUrl: isSupabaseConfigured ? env.NEXT_PUBLIC_SUPABASE_URL : undefined,
+    supabasePublishableKey: isSupabaseConfigured ? publishableKey : undefined,
+    isSupabaseConfigured,
+    turnstileSiteKey: !isPlaceholder(env.NEXT_PUBLIC_TURNSTILE_SITE_KEY)
+      ? env.NEXT_PUBLIC_TURNSTILE_SITE_KEY
       : undefined,
   };
 }
 
+let cachedWebEnv: WebPublicEnv | undefined;
+
 export function getWebEnv(): WebPublicEnv {
-  return validateWebEnv({
-    NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
-    NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL,
-    NEXT_PUBLIC_API_BASE_URL: process.env.NEXT_PUBLIC_API_BASE_URL,
-    NEXT_PUBLIC_WS_URL: process.env.NEXT_PUBLIC_WS_URL,
-    NEXT_PUBLIC_SOCKET_URL: process.env.NEXT_PUBLIC_SOCKET_URL,
-    NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL,
-    NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
-    NEXT_PUBLIC_TURNSTILE_SITE_KEY: process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY,
-  });
+  if (!cachedWebEnv) {
+    cachedWebEnv = validateWebEnv({
+      NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
+      NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL,
+      NEXT_PUBLIC_API_BASE_URL: process.env.NEXT_PUBLIC_API_BASE_URL,
+      NEXT_PUBLIC_WS_URL: process.env.NEXT_PUBLIC_WS_URL,
+      NEXT_PUBLIC_SOCKET_URL: process.env.NEXT_PUBLIC_SOCKET_URL,
+      NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL,
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
+      NEXT_PUBLIC_TURNSTILE_SITE_KEY: process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY,
+    });
+  }
+  return cachedWebEnv;
 }
 
 export function getPlayModeDescriptor(playMode: PlayMode): PlayModeDescriptor {

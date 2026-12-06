@@ -11,7 +11,7 @@ import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AppModule } from '../app.module.js';
 import { configureNestApp } from '../bootstrap.js';
-import { API_ENV_CONFIG, validateApiEnv } from '../config/env.schema.js';
+import { API_ENV_CONFIG, validateApiEnv } from '../config/env.config.js';
 import { PrismaService } from '../database/prisma.module.js';
 
 async function createTestApp(mockDbCheck: DatabaseHealthCheck): Promise<INestApplication> {
@@ -34,7 +34,7 @@ async function createTestApp(mockDbCheck: DatabaseHealthCheck): Promise<INestApp
   return app;
 }
 
-describe('Health endpoints (/api/v1/health/* and /health/*)', () => {
+describe('Health endpoints & exception envelope', () => {
   let app: INestApplication | undefined;
 
   afterEach(async () => {
@@ -81,13 +81,13 @@ describe('Health endpoints (/api/v1/health/* and /health/*)', () => {
     }
   });
 
-  it('returns 200 OK when database readiness check succeeds', async () => {
+  it('returns 200 OK when database readiness check succeeds across all readiness aliases', async () => {
     app = await createTestApp({
       status: 'up',
       latencyMs: 3.4,
     });
 
-    for (const path of ['/health', '/api/v1/health', '/api/v1/health/ready']) {
+    for (const path of ['/health', '/health/ready', '/api/v1/health', '/api/v1/health/ready']) {
       const res = await request(app.getHttpServer()).get(path).expect(200);
       const parsed = ReadinessResponseSchema.safeParse(res.body);
       expect(parsed.success).toBe(true);
@@ -98,24 +98,36 @@ describe('Health endpoints (/api/v1/health/* and /health/*)', () => {
     }
   });
 
-  it('formats unknown routes using the canonical ApiErrorEnvelope and propagates valid x-request-id', async () => {
+  it('formats unknown routes and malformed JSON bodies using canonical ApiErrorEnvelope (never 500)', async () => {
     app = await createTestApp({
       status: 'up',
       latencyMs: 1.2,
     });
 
     const customRequestId = '550e8400-e29b-41d4-a716-446655440000';
-    const res = await request(app.getHttpServer())
+    const notFoundRes = await request(app.getHttpServer())
       .get('/api/v1/unknown-route')
       .set('x-request-id', customRequestId)
       .expect(404);
 
-    expect(res.headers['x-request-id']).toBe(customRequestId);
-    const parsed = ApiErrorEnvelopeSchema.safeParse(res.body);
-    expect(parsed.success).toBe(true);
-    if (parsed.success) {
-      expect(parsed.data.error.code).toBe('NOT_FOUND');
-      expect(parsed.data.error.requestId).toBe(customRequestId);
+    expect(notFoundRes.headers['x-request-id']).toBe(customRequestId);
+    const parsed404 = ApiErrorEnvelopeSchema.safeParse(notFoundRes.body);
+    expect(parsed404.success).toBe(true);
+    if (parsed404.success) {
+      expect(parsed404.data.error.code).toBe('NOT_FOUND');
+      expect(parsed404.data.error.requestId).toBe(customRequestId);
+    }
+
+    const malformedJsonRes = await request(app.getHttpServer())
+      .post('/api/v1/rooms/join')
+      .set('Content-Type', 'application/json')
+      .send('{broken_json')
+      .expect(400);
+
+    const parsed400 = ApiErrorEnvelopeSchema.safeParse(malformedJsonRes.body);
+    expect(parsed400.success).toBe(true);
+    if (parsed400.success) {
+      expect(parsed400.data.error.code).toBe('VALIDATION_ERROR');
     }
   });
 });

@@ -1,7 +1,7 @@
 # Mini-game Tournament Platform
 
 **Phiên bản đặc tả:** 1.1 (Mode-first Architecture)  
-**Trạng thái hiện tại:** Milestone M0 — Foundation hoàn tất (sẵn sàng chuyển sang M1 — Identity & Room)  
+**Trạng thái hiện tại:** Milestone M1 — Identity & Room hoàn tất (sẵn sàng chuyển sang M2 — Realtime Lobby)  
 **Mục tiêu tải MVP:** 100 kết nối đồng thời toàn nền tảng (mở rộng được mà không viết lại nghiệp vụ giải đấu)
 
 ---
@@ -11,15 +11,25 @@
 ```text
 thanhgaming/
 ├─ apps/
-│  ├─ api/                      # NestJS Modular Monolith (REST /api/v1 + Health + Prisma)
-│  └─ web/                      # Next.js App Router + Tailwind CSS v4 (Responsive Landing Shell)
+│  ├─ api/                      # NestJS Modular Monolith (Health, Auth, Catalog, Rooms, Audit)
+│  │  └─ src/
+│  │     ├─ common/             # Domain errors, request context, exception filter, Argon2id & rate limit
+│  │     ├─ config/             # Native Node env loader & strict Zod validation
+│  │     ├─ database/           # Prisma singleton & bounded connection pool
+│  │     └─ modules/            # Domain modules: health, audit, auth, catalog, rooms
+│  └─ web/                      # Next.js App Router + Tailwind CSS v4 (Same-origin /api/v1 rewrite)
+│     └─ src/
+│        ├─ app/                # Routes: /, /auth, /rooms/new, /join, /rooms/[roomId]
+│        ├─ features/           # Domain UI: layout, landing, auth, rooms
+│        └─ lib/                # Env, Supabase Auth-JS singleton, typed API client, labels
 ├─ packages/
-│  └─ contracts/                # Shared Zod schemas, mode-first invariants, API/Health envelopes
+│  └─ contracts/                # Shared Zod schemas: common, health, catalog, auth, rooms
 ├─ prisma/
-│  ├─ schema.prisma             # Prisma schema ánh xạ đầy đủ 18 enum & 20 bảng từ schema.sql
-│  ├─ sql/                      # Trigger bất biến play_mode, CHECK constraints & Supabase RLS
-│  └─ README.md                 # Quy trình tạo migration đầu tiên khi có DB credentials
-├─ .github/workflows/ci.yml     # GitHub Actions CI (Prisma validate/generate, format, lint, typecheck, test, build)
+│  ├─ schema.prisma             # 18 enum & 20 bảng PostgreSQL
+│  ├─ migrations/               # Versioned SQL migrations + mode-first triggers + RLS policies
+│  └─ sql/                      # Trigger bất biến play_mode, CHECK constraints & Supabase RLS
+├─ docs/                        # Bộ đặc tả chi tiết (api/, realtime/, catalog/, database/)
+├─ .github/workflows/ci.yml     # GitHub Actions CI (Prisma, format, lint, typecheck, test, build)
 ├─ .env.example                 # Biến môi trường mẫu (không chứa secret)
 └─ README.md
 ```
@@ -28,26 +38,15 @@ thanhgaming/
 
 ## 2. Yêu cầu môi trường & Cài đặt Local
 
-- **Node.js:** `>= 22.12.0` (đã kiểm thử với `v24.11.1`)
+- **Node.js:** `>= 22.12.0` (đang chạy chuẩn `v24.11.1`)
 - **Package Manager:** `pnpm@10.34.9` (quản lý qua Corepack)
-
-### Kích hoạt `pnpm` và cài đặt dependencies
 
 ```bash
 corepack enable
 pnpm install
 pnpm db:generate
-```
-
-### Cấu hình biến môi trường
-
-Sao chép file mẫu sang `.env` (không bao giờ commit `.env`):
-
-```bash
 cp .env.example .env
 ```
-
-> Ở Milestone M0, `apps/web` và `apps/api` đều có thể khởi chạy local ngay cả khi chưa điền thông tin Supabase/PostgreSQL thật: endpoint `/api/v1/health/live` trả `200 OK`, còn `/api/v1/health/ready` trả `503` với `checks.database.status = "not_configured"` cho tới khi cấu hình `DATABASE_URL` hợp lệ.
 
 ---
 
@@ -65,10 +64,17 @@ cp .env.example .env
 | `pnpm test`         | Chạy toàn bộ unit test & HTTP integration test bằng Vitest                                                |
 | `pnpm build`        | Build production cho `@thanhgaming/contracts`, `@thanhgaming/api` và `@thanhgaming/web`                   |
 
-### Health Endpoints (`apps/api`)
+### Các Endpoint REST chính (M0 & M1)
 
-- Liveness: `GET http://localhost:4000/api/v1/health/live` (alias: `GET /health/live`)
-- Readiness: `GET http://localhost:4000/api/v1/health/ready` (alias: `GET /health/ready`)
+- **Health:** `GET /health`, `GET /health/live`, `GET /health/ready` (cùng bí danh dưới `/api/v1/health/*`)
+- **Identity:** `GET /api/v1/me`, `PATCH /api/v1/me`, `DELETE /api/v1/sessions/current`
+- **Catalog (Mode-first):** `GET /api/v1/play-modes`, `GET /api/v1/games?playMode=...`, `GET /api/v1/games/:gameKey/versions/:version`
+- **Rooms & Moderation:**
+  - `POST /api/v1/rooms` (yêu cầu tài khoản Host, bắt buộc `playMode`)
+  - `POST /api/v1/rooms/join` (Account hoặc Guest `HttpOnly` cookie, khóa hàng `FOR UPDATE`, Argon2id)
+  - `GET /api/v1/rooms/:roomId`, `GET /api/v1/rooms/:roomId/members` (cursor pagination)
+  - `POST /api/v1/rooms/:roomId/leave`, `POST /api/v1/rooms/:roomId/close`
+  - `POST /api/v1/rooms/:roomId/members/:playerId/kick`, `POST .../ban`, `PATCH .../role`
 
 ---
 
@@ -81,31 +87,17 @@ cp .env.example .env
 | `pnpm db:migrate`        | Tạo và chạy migration ở môi trường dev (`prisma migrate dev`) |
 | `pnpm db:migrate:deploy` | Áp dụng các migration đã có version trên staging/production   |
 
-Khi đã có thông tin kết nối PostgreSQL / Supabase trong `.env`, xem chi tiết các bước ghép `prisma/sql/mode_invariants_and_rls.sql` vào migration khởi tạo tại `prisma/README.md`.
-
 ---
 
 ## 5. Tài liệu đặc tả trong repository
 
-> Lưu ý: Bộ đặc tả gốc hiện đặt trực tiếp ở thư mục gốc của repository (được giữ nguyên vị trí để không xóa/di chuyển tệp hiện có). Bảng dưới đây ánh xạ tên logic trong tài liệu với tệp thực tế:
-
-| Tệp trong tài liệu            | Tệp thực tế trong repo                                                | Nội dung                                                                              |
-| ----------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `SPECIFICATION.md`            | `SPECIFICATION.md`                                                    | PRD, kiến trúc, nghiệp vụ, phân quyền, tiêu chí nghiệm thu, roadmap                   |
-| `database/schema.sql`         | `schema.sql`                                                          | Schema PostgreSQL khởi điểm cho các thực thể lõi                                      |
-| `catalog/GAME_CATALOG.md`     | `GAME_CATALOG.md`                                                     | Danh mục game đề xuất, phân loại `playMode`/`participantFormat` và ưu tiên triển khai |
-| `api/API_SPEC.md`             | `API_SPEC.md`                                                         | REST API, payload, mã lỗi và quy tắc idempotency                                      |
-| `api/openapi.yaml`            | `openapi.yaml`                                                        | OpenAPI 3.1 baseline cho các REST endpoint chính                                      |
-| `realtime/REALTIME_EVENTS.md` | `REALTIME_EVENTS.md`                                                  | Socket.IO handshake, event contracts, snapshot/reconnect                              |
-| `AGENTS.md`                   | `AGENTS.md`                                                           | Quy tắc bắt buộc dành cho coding agent                                                |
-| `tests/LOAD_TEST_PLAN.md`     | _(chưa có file riêng; mục tiêu nằm ở Mục 21 & 23 `SPECIFICATION.md`)_ | Kế hoạch kiểm thử tải 100 CCU và tiêu chí đạt                                         |
-| `START_HERE_PROMPT.md`        | `START_HERE_PROMPT.md`                                                | Prompt khởi động ở M0 — Foundation                                                    |
-| `.env.example`                | `.env.example`                                                        | Danh sách biến môi trường mẫu, không chứa secret                                      |
-
-## 6. Những quyết định kiến trúc & nghiệp vụ đã chốt (V1.1 — Mode-first)
-
-- **Luồng tạo phòng bắt buộc:** Chọn loại hình chơi trước (`head_to_head`, `elimination`, `score_attack`) → lọc danh mục game tương thích → chọn game & cấu hình luật/`participantFormat` → nhập thông tin phòng & tạo phòng.
-- **Tách trục độc lập:** `participantFormat` (`solo`, `one_vs_one`, `two_vs_two`, `free_for_all`, `team_vs_team`) độc lập với `playMode`.
-- **Ba Engine chuyên biệt:** `MatchEngine`, `EliminationEngine`, `ScoreEngine`; MVP một room/tournament cố định một `playMode` xuyên suốt các vòng (mixed-mode final là P2).
-- **Tham gia Hybrid:** Host bắt buộc có tài khoản (Supabase Auth); Player có thể tham gia bằng Guest token (`HttpOnly` cookie) hoặc tài khoản; Spectator chỉ xem khi được phép.
-- **Stack MVP:** Next.js App Router + NestJS Modular Monolith (REST + Socket.IO) + Prisma + Supabase PostgreSQL/Auth (chưa dùng Redis, không chạy code JS tùy ý từ người dùng).
+| Đường dẫn                          | Nội dung                                                                              |
+| ---------------------------------- | ------------------------------------------------------------------------------------- |
+| `SPECIFICATION.md`                 | PRD, kiến trúc, nghiệp vụ, phân quyền, tiêu chí nghiệm thu, roadmap                   |
+| `AGENTS.md`                        | Quy tắc bắt buộc dành cho coding agent                                                |
+| `docs/database/schema.sql`         | Schema PostgreSQL chuẩn cho toàn bộ thực thể lõi                                      |
+| `docs/catalog/GAME_CATALOG.md`     | Danh mục game đề xuất, phân loại `playMode`/`participantFormat` và ưu tiên triển khai |
+| `docs/api/API_SPEC.md`             | REST API, payload, mã lỗi và quy tắc idempotency                                      |
+| `docs/api/openapi.yaml`            | OpenAPI 3.1 baseline cho các REST endpoint chính                                      |
+| `docs/realtime/REALTIME_EVENTS.md` | Socket.IO handshake, event contracts, snapshot/reconnect                              |
+| `.env.example`                     | Danh sách biến môi trường mẫu, không chứa secret                                      |

@@ -13,6 +13,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@supabase/auth-js": "2.120.0",
     "@thanhgaming/contracts": "workspace:*",
     "lucide-react": "1.88.0",
     "next": "16.5.0",

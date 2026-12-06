@@ -1,10 +1,15 @@
 import { type INestApplication, RequestMethod } from '@nestjs/common';
+import type { Express } from 'express';
 import { json, urlencoded } from 'express';
-import { ApiExceptionFilter } from './common/api-exception.filter.js';
-import { requestIdMiddleware } from './common/request-id.js';
-import type { ApiEnvConfig } from './config/env.schema.js';
+import { ApiExceptionFilter } from './common/filters/api-exception.filter.js';
+import { requestIdMiddleware } from './common/http/request-context.js';
+import type { ApiEnvConfig } from './config/env.config.js';
 
 export function configureNestApp(app: INestApplication, envConfig: ApiEnvConfig): void {
+  const expressApp = app.getHttpAdapter().getInstance() as Express;
+  expressApp.disable('x-powered-by');
+  expressApp.set('trust proxy', 1);
+
   app.use(requestIdMiddleware);
   app.use(json({ limit: '256kb' }));
   app.use(urlencoded({ extended: true, limit: '256kb' }));

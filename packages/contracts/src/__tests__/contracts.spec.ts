@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   ApiErrorEnvelopeSchema,
+  CreateRoomRequestSchema,
+  DisplayNameSchema,
+  GameListQuerySchema,
+  JoinRoomRequestSchema,
   LivenessResponseSchema,
   PLAY_MODE_CATALOG,
   ParticipantFormatSchema,
@@ -8,11 +12,12 @@ import {
   PlayModeSchema,
   ROOM_CREATION_WIZARD_STEPS,
   ReadinessResponseSchema,
+  UpdateProfileRequestSchema,
   getExpectedStageType,
   validateModeCompatibility,
 } from '../index.js';
 
-describe('@thanhgaming/contracts — Mode-first invariants', () => {
+describe('@thanhgaming/contracts — Mode-first & M1 schemas', () => {
   it('accepts only the three canonical playMode values and rejects legacy solo/team modes', () => {
     expect(PlayModeSchema.safeParse('head_to_head').success).toBe(true);
     expect(PlayModeSchema.safeParse('elimination').success).toBe(true);
@@ -111,6 +116,44 @@ describe('@thanhgaming/contracts — Mode-first invariants', () => {
       valid: false,
       code: 'STAGE_TYPE_DOES_NOT_MATCH_PLAY_MODE',
     });
+  });
+
+  it('sanitizes DisplayNameSchema and rejects HTML/control characters', () => {
+    const valid = DisplayNameSchema.safeParse('  Minh   Player  ');
+    expect(valid).toEqual({ success: true, data: 'Minh Player' });
+
+    expect(DisplayNameSchema.safeParse('<script>alert(1)</script>').success).toBe(false);
+    expect(DisplayNameSchema.safeParse('Bad\u0000Name').success).toBe(false);
+    expect(DisplayNameSchema.safeParse('   ').success).toBe(false);
+    expect(UpdateProfileRequestSchema.safeParse({}).success).toBe(false);
+  });
+
+  it('enforces playMode in GameListQuerySchema and CreateRoomRequestSchema, and normalizes roomCode', () => {
+    expect(GameListQuerySchema.safeParse({}).success).toBe(false);
+    expect(GameListQuerySchema.safeParse({ playMode: 'score_attack' }).success).toBe(true);
+
+    expect(CreateRoomRequestSchema.safeParse({ name: 'Phòng Thi Đấu' }).success).toBe(false);
+    const parsedCreate = CreateRoomRequestSchema.safeParse({
+      playMode: 'head_to_head',
+      name: '  Giải   Caro  ',
+      password: '',
+    });
+    expect(parsedCreate.success).toBe(true);
+    if (parsedCreate.success) {
+      expect(parsedCreate.data.name).toBe('Giải Caro');
+      expect(parsedCreate.data.password).toBeUndefined();
+      expect(parsedCreate.data.visibility).toBe('private');
+      expect(parsedCreate.data.maxPlayers).toBe(100);
+    }
+
+    const parsedJoin = JoinRoomRequestSchema.safeParse({
+      roomCode: ' abcd2345 ',
+      displayName: 'Khách Mời',
+    });
+    expect(parsedJoin.success).toBe(true);
+    if (parsedJoin.success) {
+      expect(parsedJoin.data.roomCode).toBe('ABCD2345');
+    }
   });
 
   it('validates canonical API error and health response envelopes', () => {

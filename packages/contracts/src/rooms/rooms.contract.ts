@@ -1,0 +1,144 @@
+import { z } from 'zod';
+import {
+  DisplayNameSchema,
+  PlayerIdentitySchema,
+  hasForbiddenTextChars,
+} from '../auth/auth.contract.js';
+import {
+  createApiSuccessEnvelopeSchema,
+  createPaginatedEnvelopeSchema,
+} from '../common/api-envelope.js';
+import {
+  PlayModeSchema,
+  RoomMemberRoleSchema,
+  RoomMemberStatusSchema,
+  RoomStatusSchema,
+  RoomVisibilitySchema,
+} from '../common/enums.js';
+
+export const RoomCodeSchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .min(6, 'Mã phòng tối thiểu 6 ký tự.')
+  .max(12, 'Mã phòng tối đa 12 ký tự.')
+  .regex(/^[A-Z0-9]+$/, 'Mã phòng chỉ gồm chữ cái in hoa và chữ số.');
+
+export const CreateRoomRequestSchema = z.object({
+  playMode: PlayModeSchema,
+  name: z
+    .string()
+    .transform((val) => val.trim().replace(/\s+/g, ' '))
+    .pipe(
+      z
+        .string()
+        .min(1, 'Tên phòng không được để trống.')
+        .max(120, 'Tên phòng tối đa 120 ký tự.')
+        .refine((val) => !hasForbiddenTextChars(val), 'Tên phòng chứa ký tự không hợp lệ.'),
+    ),
+  description: z
+    .string()
+    .trim()
+    .max(2000, 'Mô tả tối đa 2000 ký tự.')
+    .optional()
+    .transform((val) => (val && val.length > 0 ? val : undefined)),
+  visibility: RoomVisibilitySchema.default('private'),
+  password: z
+    .string()
+    .min(4, 'Mật khẩu phòng tối thiểu 4 ký tự.')
+    .max(128, 'Mật khẩu phòng tối đa 128 ký tự.')
+    .optional()
+    .or(z.literal('').transform(() => undefined)),
+  maxPlayers: z.coerce.number().int().min(1).max(10_000).default(100),
+  allowGuests: z.boolean().default(true),
+  allowSpectators: z.boolean().default(true),
+});
+export type CreateRoomRequest = z.infer<typeof CreateRoomRequestSchema>;
+
+export const JoinRoomRequestSchema = z.object({
+  roomCode: RoomCodeSchema,
+  password: z
+    .string()
+    .max(128)
+    .optional()
+    .or(z.literal('').transform(() => undefined)),
+  displayName: DisplayNameSchema.optional(),
+  asSpectator: z.boolean().default(false),
+});
+export type JoinRoomRequest = z.infer<typeof JoinRoomRequestSchema>;
+
+export const AssignableRoomRoleSchema = z.enum(['co_host', 'referee', 'player', 'spectator']);
+export type AssignableRoomRole = z.infer<typeof AssignableRoomRoleSchema>;
+
+export const UpdateMemberRoleRequestSchema = z.object({
+  role: AssignableRoomRoleSchema,
+});
+export type UpdateMemberRoleRequest = z.infer<typeof UpdateMemberRoleRequestSchema>;
+
+export const ModerationActionRequestSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .max(500)
+    .optional()
+    .transform((val) => (val && val.length > 0 ? val : undefined)),
+});
+export type ModerationActionRequest = z.infer<typeof ModerationActionRequestSchema>;
+
+export const RoomMembersQuerySchema = z.object({
+  cursor: z.string().uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+export type RoomMembersQuery = z.infer<typeof RoomMembersQuerySchema>;
+
+export const RoomSummarySchema = z.object({
+  id: z.string().uuid(),
+  roomCode: z.string(),
+  name: z.string(),
+  description: z.string().nullable(),
+  playMode: PlayModeSchema,
+  visibility: RoomVisibilitySchema,
+  hasPassword: z.boolean(),
+  status: RoomStatusSchema,
+  maxPlayers: z.number().int(),
+  activePlayers: z.number().int().nonnegative(),
+  allowGuests: z.boolean(),
+  allowSpectators: z.boolean(),
+  ownerPlayerId: z.string().uuid(),
+  tournamentId: z.string().uuid().nullable(),
+  viewerRole: RoomMemberRoleSchema.nullable(),
+  createdAt: z.string().datetime(),
+});
+export type RoomSummary = z.infer<typeof RoomSummarySchema>;
+
+export const RoomMemberPublicSchema = z.object({
+  memberId: z.string().uuid(),
+  playerId: z.string().uuid(),
+  displayName: z.string(),
+  avatarUrl: z.string().url().nullable(),
+  isGuest: z.boolean(),
+  role: RoomMemberRoleSchema,
+  status: RoomMemberStatusSchema,
+  isReady: z.boolean(),
+  joinedAt: z.string().datetime(),
+});
+export type RoomMemberPublic = z.infer<typeof RoomMemberPublicSchema>;
+
+export const RoomResponseSchema = createApiSuccessEnvelopeSchema(RoomSummarySchema);
+export type RoomResponse = z.infer<typeof RoomResponseSchema>;
+
+export const JoinRoomResponseSchema = createApiSuccessEnvelopeSchema(
+  z.object({
+    room: RoomSummarySchema,
+    player: PlayerIdentitySchema,
+    membership: RoomMemberPublicSchema,
+  }),
+);
+export type JoinRoomResponse = z.infer<typeof JoinRoomResponseSchema>;
+
+export const RoomMembersPageResponseSchema = createPaginatedEnvelopeSchema(RoomMemberPublicSchema);
+export type RoomMembersPageResponse = z.infer<typeof RoomMembersPageResponseSchema>;
+
+export const RoomMemberMutationResponseSchema =
+  createApiSuccessEnvelopeSchema(RoomMemberPublicSchema);
+export type RoomMemberMutationResponse = z.infer<typeof RoomMemberMutationResponseSchema>;

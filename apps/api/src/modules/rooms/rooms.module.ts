@@ -1,0 +1,221 @@
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Inject,
+  Module,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import {
+  CreateRoomRequestSchema,
+  JoinRoomRequestSchema,
+  type JoinRoomResponse,
+  ModerationActionRequestSchema,
+  type RoomMemberMutationResponse,
+  type RoomMembersPageResponse,
+  RoomMembersQuerySchema,
+  type RoomResponse,
+  UpdateMemberRoleRequestSchema,
+} from '@thanhgaming/contracts';
+import type { Response } from 'express';
+import { parseWithSchema } from '../../common/errors/domain.exception.js';
+import {
+  type AuthenticatedActor,
+  getClientIp,
+  getOrCreateRequestId,
+  type RequestWithContext,
+} from '../../common/http/request-context.js';
+import { CurrentActor, RequireAccountGuard, RequireAuthGuard } from '../auth/auth.guard.js';
+import { AuthService } from '../auth/auth.service.js';
+import { TokenService } from '../auth/token.service.js';
+import { RoomsService } from './rooms.service.js';
+
+@Controller('rooms')
+export class RoomsController {
+  constructor(
+    @Inject(RoomsService) private readonly roomsService: RoomsService,
+    @Inject(AuthService) private readonly authService: AuthService,
+    @Inject(TokenService) private readonly tokenService: TokenService,
+  ) {}
+
+  @Post()
+  @UseGuards(RequireAccountGuard)
+  async createRoom(
+    @CurrentActor() actor: AuthenticatedActor,
+    @Body() body: unknown,
+    @Req() req: RequestWithContext,
+  ): Promise<RoomResponse> {
+    const requestId = getOrCreateRequestId(req);
+    const input = parseWithSchema(CreateRoomRequestSchema, body, { missingPlayModeCode: true });
+    const room = await this.roomsService.createRoom(actor, input, requestId);
+    return { data: room, meta: { requestId } };
+  }
+
+  @Post('join')
+  @HttpCode(HttpStatus.OK)
+  async joinRoom(
+    @Body() body: unknown,
+    @Req() req: RequestWithContext,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<JoinRoomResponse> {
+    const requestId = getOrCreateRequestId(req);
+    const input = parseWithSchema(JoinRoomRequestSchema, body);
+    const existingActor = await this.authService.resolveOptionalActor(req);
+
+    const joined = await this.roomsService.joinRoom({
+      existingActor,
+      input,
+      clientIp: getClientIp(req),
+    });
+
+    if (joined.issuedGuestJwt) {
+      this.tokenService.setGuestCookie(res, joined.issuedGuestJwt, req);
+    }
+
+    return {
+      data: {
+        room: joined.room,
+        player: joined.player,
+        membership: joined.membership,
+      },
+      meta: { requestId },
+    };
+  }
+
+  @Get(':roomId')
+  async getRoom(
+    @Param('roomId') roomId: string,
+    @Req() req: RequestWithContext,
+  ): Promise<RoomResponse> {
+    const requestId = getOrCreateRequestId(req);
+    const viewer = await this.authService.resolveOptionalActor(req);
+    const room = await this.roomsService.getRoomSummary(roomId, viewer);
+    return { data: room, meta: { requestId } };
+  }
+
+  @Get(':roomId/members')
+  async listMembers(
+    @Param('roomId') roomId: string,
+    @Query() rawQuery: Record<string, unknown>,
+    @Req() req: RequestWithContext,
+  ): Promise<RoomMembersPageResponse> {
+    const requestId = getOrCreateRequestId(req);
+    const query = parseWithSchema(RoomMembersQuerySchema, rawQuery);
+    const viewer = await this.authService.resolveOptionalActor(req);
+    const page = await this.roomsService.listRoomMembers(roomId, viewer, query);
+    return {
+      data: page.items,
+      nextCursor: page.nextCursor,
+      meta: { requestId },
+    };
+  }
+
+  @Post(':roomId/leave')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(RequireAuthGuard)
+  async leaveRoom(
+    @Param('roomId') roomId: string,
+    @CurrentActor() actor: AuthenticatedActor,
+    @Req() req: RequestWithContext,
+  ): Promise<RoomMemberMutationResponse> {
+    const member = await this.roomsService.leaveRoom(roomId, actor);
+    return { data: member, meta: { requestId: getOrCreateRequestId(req) } };
+  }
+
+  @Post(':roomId/close')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(RequireAuthGuard)
+  async closeRoom(
+    @Param('roomId') roomId: string,
+    @CurrentActor() actor: AuthenticatedActor,
+    @Body() body: unknown,
+    @Req() req: RequestWithContext,
+  ): Promise<RoomResponse> {
+    const requestId = getOrCreateRequestId(req);
+    const input = parseWithSchema(ModerationActionRequestSchema, body ?? {});
+    const closed = await this.roomsService.closeRoom(roomId, actor, input.reason, requestId);
+    return { data: closed, meta: { requestId } };
+  }
+
+  @Post(':roomId/members/:playerId/kick')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(RequireAuthGuard)
+  async kickMember(
+    @Param('roomId') roomId: string,
+    @Param('playerId') playerId: string,
+    @CurrentActor() actor: AuthenticatedActor,
+    @Body() body: unknown,
+    @Req() req: RequestWithContext,
+  ): Promise<RoomMemberMutationResponse> {
+    const requestId = getOrCreateRequestId(req);
+    const input = parseWithSchema(ModerationActionRequestSchema, body ?? {});
+    const updated = await this.roomsService.moderateMember({
+      roomId,
+      targetPlayerId: playerId,
+      actor,
+      action: 'kick',
+      reason: input.reason,
+      requestId,
+    });
+    return { data: updated, meta: { requestId } };
+  }
+
+  @Post(':roomId/members/:playerId/ban')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(RequireAuthGuard)
+  async banMember(
+    @Param('roomId') roomId: string,
+    @Param('playerId') playerId: string,
+    @CurrentActor() actor: AuthenticatedActor,
+    @Body() body: unknown,
+    @Req() req: RequestWithContext,
+  ): Promise<RoomMemberMutationResponse> {
+    const requestId = getOrCreateRequestId(req);
+    const input = parseWithSchema(ModerationActionRequestSchema, body ?? {});
+    const updated = await this.roomsService.moderateMember({
+      roomId,
+      targetPlayerId: playerId,
+      actor,
+      action: 'ban',
+      reason: input.reason,
+      requestId,
+    });
+    return { data: updated, meta: { requestId } };
+  }
+
+  @Patch(':roomId/members/:playerId/role')
+  @UseGuards(RequireAuthGuard)
+  async updateMemberRole(
+    @Param('roomId') roomId: string,
+    @Param('playerId') playerId: string,
+    @CurrentActor() actor: AuthenticatedActor,
+    @Body() body: unknown,
+    @Req() req: RequestWithContext,
+  ): Promise<RoomMemberMutationResponse> {
+    const requestId = getOrCreateRequestId(req);
+    const input = parseWithSchema(UpdateMemberRoleRequestSchema, body);
+    const updated = await this.roomsService.updateMemberRole({
+      roomId,
+      targetPlayerId: playerId,
+      newRole: input.role,
+      actor,
+      requestId,
+    });
+    return { data: updated, meta: { requestId } };
+  }
+}
+
+@Module({
+  controllers: [RoomsController],
+  providers: [RoomsService],
+  exports: [RoomsService],
+})
+export class RoomsModule {}

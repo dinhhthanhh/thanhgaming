@@ -1,0 +1,77 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Global,
+  Inject,
+  Module,
+  Patch,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import {
+  type MeResponse,
+  type SessionRevokedResponse,
+  UpdateProfileRequestSchema,
+} from '@thanhgaming/contracts';
+import type { Response } from 'express';
+import { parseWithSchema } from '../../common/errors/domain.exception.js';
+import {
+  type AuthenticatedActor,
+  getOrCreateRequestId,
+  type RequestWithContext,
+} from '../../common/http/request-context.js';
+import { CurrentActor, RequireAccountGuard, RequireAuthGuard } from './auth.guard.js';
+import { AuthService } from './auth.service.js';
+import { TokenService } from './token.service.js';
+
+@Controller()
+export class AuthController {
+  constructor(@Inject(AuthService) private readonly authService: AuthService) {}
+
+  @Get('me')
+  @UseGuards(RequireAuthGuard)
+  getMe(@CurrentActor() actor: AuthenticatedActor, @Req() req: RequestWithContext): MeResponse {
+    return {
+      data: actor.player,
+      meta: { requestId: getOrCreateRequestId(req) },
+    };
+  }
+
+  @Patch('me')
+  @UseGuards(RequireAuthGuard)
+  async updateMe(
+    @CurrentActor() actor: AuthenticatedActor,
+    @Body() body: unknown,
+    @Req() req: RequestWithContext,
+  ): Promise<MeResponse> {
+    const input = parseWithSchema(UpdateProfileRequestSchema, body);
+    const updated = await this.authService.updateProfile(actor, input);
+    return {
+      data: updated,
+      meta: { requestId: getOrCreateRequestId(req) },
+    };
+  }
+
+  @Delete('sessions/current')
+  async revokeCurrentSession(
+    @Req() req: RequestWithContext,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<SessionRevokedResponse> {
+    await this.authService.revokeCurrentSession(req, res);
+    return {
+      data: { revoked: true },
+      meta: { requestId: getOrCreateRequestId(req) },
+    };
+  }
+}
+
+@Global()
+@Module({
+  controllers: [AuthController],
+  providers: [TokenService, AuthService, RequireAuthGuard, RequireAccountGuard],
+  exports: [TokenService, AuthService, RequireAuthGuard, RequireAccountGuard],
+})
+export class AuthModule {}

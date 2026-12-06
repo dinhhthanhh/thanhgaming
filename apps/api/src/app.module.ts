@@ -1,9 +1,14 @@
-import { join } from 'node:path';
 import { Global, Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
-import { API_ENV_CONFIG, validateApiEnv } from './config/env.schema.js';
+import { SecurityModule } from './common/security/rate-limiter.service.js';
+import { API_ENV_CONFIG, loadLocalEnvFiles, validateApiEnv } from './config/env.config.js';
 import { PrismaModule } from './database/prisma.module.js';
-import { HealthModule } from './health/health.module.js';
+import { AuditModule } from './modules/audit/audit.module.js';
+import { AuthModule } from './modules/auth/auth.module.js';
+import { CatalogModule } from './modules/catalog/catalog.module.js';
+import { HealthModule } from './modules/health/health.module.js';
+import { RoomsModule } from './modules/rooms/rooms.module.js';
+
+loadLocalEnvFiles();
 
 @Global()
 @Module({
@@ -19,18 +24,14 @@ class ApiEnvModule {}
 
 @Module({
   imports: [
-    ConfigModule.forRoot({
-      isGlobal: true,
-      envFilePath: [
-        join(process.cwd(), '.env.local'),
-        join(process.cwd(), '.env'),
-        join(process.cwd(), '../../.env.local'),
-        join(process.cwd(), '../../.env'),
-      ],
-    }),
     ApiEnvModule,
     PrismaModule,
+    SecurityModule,
+    AuditModule,
     HealthModule,
+    AuthModule,
+    CatalogModule,
+    RoomsModule,
   ],
 })
 export class AppModule {}

@@ -4,12 +4,6 @@ dist/
 coverage/
 pnpm-lock.yaml
 **/next-env.d.ts
-Mini_Game_Tournament_Platform_Specification_v1.1.docx
 SPECIFICATION.md
-API_SPEC.md
-REALTIME_EVENTS.md
-GAME_CATALOG.md
-START_HERE_PROMPT.md
 AGENTS.md
-openapi.yaml
-schema.sql
+docs/**
