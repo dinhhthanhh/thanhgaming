@@ -2,7 +2,6 @@ import type {
   ParticipantFormat,
   PlayMode,
   RoomMemberRole,
-  RoomMemberStatus,
   RoomStatus,
   RoomVisibility,
   StageStatus,
@@ -43,13 +42,6 @@ export const ROOM_VISIBILITY_LABELS: Readonly<Record<RoomVisibility, string>> = 
   private: 'Phòng kín (cần mã)',
   unlisted: 'Vào bằng mã phòng',
   public: 'Phòng mở công khai',
-};
-
-export const MEMBER_STATUS_LABELS: Readonly<Record<RoomMemberStatus, string>> = {
-  active: 'Trong phòng',
-  left: 'Đã rời phòng',
-  kicked: 'Được mời ra',
-  banned: 'Đã chặn',
 };
 
 export const STAGE_STATUS_LABELS: Readonly<Record<StageStatus, string>> = {

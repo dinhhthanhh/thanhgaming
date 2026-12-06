@@ -8,7 +8,7 @@ import {
   toRingIndex,
 } from '@thanhgaming/contracts';
 import { Dices, Eye, Loader2, Sparkles, Trophy } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import type { Socket } from 'socket.io-client';
 import { ApiClientError, submitMatchActionHttp } from '@/lib/api-client';
 
@@ -82,18 +82,70 @@ function coordToRingIndex(row: number, col: number): number | null {
   return null;
 }
 
-export function CoCaNguaBoard({ match, viewerId, socket, onMatchUpdated }: CoCaNguaBoardProps) {
+const PERIMETER_CELLS = Array.from({ length: 64 }, (_, cellIdx) => {
+  const row = Math.floor(cellIdx / 8);
+  const col = cellIdx % 8;
+  return {
+    cellIdx,
+    row,
+    col,
+    ringIdx: coordToRingIndex(row, col),
+  };
+});
+
+export const CoCaNguaBoard = memo(function CoCaNguaBoard({
+  match,
+  viewerId,
+  socket,
+  onMatchUpdated,
+}: CoCaNguaBoardProps) {
   const [isSending, setIsSending] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const state = match.publicState as CoCaNguaPublicState | null;
+  const mySide = viewerId ? (match.sides.find((s) => s.playerId === viewerId) ?? null) : null;
+  const isMyTurn = Boolean(
+    state &&
+    match.status === 'in_progress' &&
+    mySide !== null &&
+    state.activeSide === mySide.sideNo,
+  );
+
+  const { horsesByRingCell, spawnGateOwner } = useMemo(() => {
+    const byRing = new Map<
+      number,
+      { readonly sideNo: number; readonly tokenIndex: number; readonly clickable: boolean }[]
+    >();
+    const gates = new Map<number, number>();
+    if (!state) {
+      return { horsesByRingCell: byRing, spawnGateOwner: gates };
+    }
+
+    for (const pBoard of state.players) {
+      gates.set(pBoard.startOffset, pBoard.sideNo);
+      pBoard.horses.forEach((prog, tokenIdx) => {
+        const ringIdx = toRingIndex(pBoard.startOffset, prog);
+        if (ringIdx !== null) {
+          const list = byRing.get(ringIdx) ?? [];
+          list.push({
+            sideNo: pBoard.sideNo,
+            tokenIndex: tokenIdx,
+            clickable:
+              isMyTurn &&
+              state.phase === 'need_move' &&
+              mySide?.sideNo === pBoard.sideNo &&
+              state.validTokens.includes(tokenIdx),
+          });
+          byRing.set(ringIdx, list);
+        }
+      });
+    }
+    return { horsesByRingCell: byRing, spawnGateOwner: gates };
+  }, [isMyTurn, mySide?.sideNo, state]);
+
   if (!state) {
     return null;
   }
-
-  const mySide = viewerId ? (match.sides.find((s) => s.playerId === viewerId) ?? null) : null;
-  const isMyTurn =
-    match.status === 'in_progress' && mySide !== null && state.activeSide === mySide.sideNo;
 
   const activeSideInfo = match.sides.find((s) => s.sideNo === state.activeSide);
   const winnerSideInfo = match.winnerSideNo
@@ -145,36 +197,6 @@ export function CoCaNguaBoard({ match, viewerId, socket, onMatchUpdated }: CoCaN
       setIsSending(false);
     }
   };
-
-  // Precompute horses occupying each outer ring cell (0..27)
-  const horsesByRingCell = new Map<
-    number,
-    { readonly sideNo: number; readonly tokenIndex: number; readonly clickable: boolean }[]
-  >();
-  for (const pBoard of state.players) {
-    pBoard.horses.forEach((prog, tokenIdx) => {
-      const ringIdx = toRingIndex(pBoard.startOffset, prog);
-      if (ringIdx !== null) {
-        const list = horsesByRingCell.get(ringIdx) ?? [];
-        list.push({
-          sideNo: pBoard.sideNo,
-          tokenIndex: tokenIdx,
-          clickable:
-            isMyTurn &&
-            state.phase === 'need_move' &&
-            mySide?.sideNo === pBoard.sideNo &&
-            state.validTokens.includes(tokenIdx),
-        });
-        horsesByRingCell.set(ringIdx, list);
-      }
-    });
-  }
-
-  // Spawn gate markers on outer track
-  const spawnGateOwner = new Map<number, number>();
-  for (const pBoard of state.players) {
-    spawnGateOwner.set(pBoard.startOffset, pBoard.sideNo);
-  }
 
   return (
     <div className="space-y-5 rounded-2xl border border-slate-800 bg-slate-950/80 p-4 sm:p-6">
@@ -330,11 +352,7 @@ export function CoCaNguaBoard({ match, viewerId, socket, onMatchUpdated }: CoCaN
       {/* Sơ đồ đường đua 28 ô trực quan */}
       <div className="mx-auto max-w-[440px]">
         <div className="grid grid-cols-8 gap-1 rounded-2xl border border-slate-800 bg-slate-900/70 p-2">
-          {Array.from({ length: 64 }, (_, cellIdx) => {
-            const r = Math.floor(cellIdx / 8);
-            const c = cellIdx % 8;
-            const ringIdx = coordToRingIndex(r, c);
-
+          {PERIMETER_CELLS.map(({ cellIdx, row: r, col: c, ringIdx }) => {
             if (ringIdx === null) {
               if (r === 3 && c === 3) {
                 return (
@@ -396,4 +414,4 @@ export function CoCaNguaBoard({ match, viewerId, socket, onMatchUpdated }: CoCaN
       </div>
     </div>
   );
-}
+});

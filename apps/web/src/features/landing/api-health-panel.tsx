@@ -71,7 +71,7 @@ export function ApiHealthPanel({ isSupabaseConfigured }: ApiHealthPanelProps) {
         </span>
 
         {isSupabaseConfigured && (
-          <span className="hidden text-slate-400 sm:inline">· Đăng nhập Chủ phòng: Sẵn sàng</span>
+          <span className="hidden text-slate-400 sm:inline">· Lưu lịch sử tài khoản: Sẵn sàng</span>
         )}
       </div>
 

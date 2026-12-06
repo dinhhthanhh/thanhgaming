@@ -9,7 +9,7 @@ import {
   reshufflePikachuRemaining,
 } from '@thanhgaming/contracts';
 import { CheckCircle2, Loader2, Shuffle } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 
 const PIKACHU_ICONS = [
   '',
@@ -34,7 +34,12 @@ interface PikachuGameProps {
   readonly onComplete: (submission: { steps: PikachuStep[] }) => void;
 }
 
-export function PikachuGame({ seed, config, isSubmitting, onComplete }: PikachuGameProps) {
+export const PikachuGame = memo(function PikachuGame({
+  seed,
+  config,
+  isSubmitting,
+  onComplete,
+}: PikachuGameProps) {
   const initialBoard = useMemo(() => createPikachuBoard(seed, config), [seed, config]);
 
   const [cells, setCells] = useState<number[]>(initialBoard.cells);
@@ -44,7 +49,7 @@ export function PikachuGame({ seed, config, isSubmitting, onComplete }: PikachuG
   const [cleared, setCleared] = useState(false);
   const [hintMsg, setHintMsg] = useState<string | null>(null);
 
-  const remainingTiles = cells.filter((v) => v !== 0).length;
+  const remainingTiles = useMemo(() => cells.filter((v) => v !== 0).length, [cells]);
 
   const handleShuffle = () => {
     if (cleared || isSubmitting || shuffleCount >= 20) return;
@@ -182,4 +187,4 @@ export function PikachuGame({ seed, config, isSubmitting, onComplete }: PikachuG
       )}
     </div>
   );
-}
+});

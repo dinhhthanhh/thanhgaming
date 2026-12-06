@@ -1209,11 +1209,28 @@ export class RoomsService {
     if (!resolvedRoomId) {
       throw new DomainException('ROOM_NOT_FOUND', 'Không tìm thấy phòng.', HttpStatus.NOT_FOUND);
     }
+    assertValidUuid(resolvedRoomId, 'ROOM_NOT_FOUND');
 
-    const roomSummary = await this.getRoomSummary(resolvedRoomId, viewer);
-
-    const [membersPage, tournamentRow] = await Promise.all([
-      this.listRoomMembers(resolvedRoomId, viewer, { limit: 100 }),
+    // Single parallel DB round-trip instead of sequential getRoomSummary + listRoomMembers waterfalls
+    const [room, memberRows, tournamentRow] = await Promise.all([
+      this.prismaService.db.room.findUnique({
+        where: { id: resolvedRoomId },
+      }),
+      this.prismaService.db.roomMember.findMany({
+        where: { roomId: resolvedRoomId, status: 'active' },
+        include: {
+          player: {
+            select: {
+              id: true,
+              displayName: true,
+              avatarUrl: true,
+              authUserId: true,
+            },
+          },
+        },
+        orderBy: [{ joinedAt: 'asc' }, { id: 'asc' }],
+        take: 100,
+      }),
       this.prismaService.db.tournament.findUnique({
         where: { roomId: resolvedRoomId },
         include: {
@@ -1235,6 +1252,68 @@ export class RoomsService {
         },
       }),
     ]);
+
+    if (!room) {
+      throw new DomainException('ROOM_NOT_FOUND', 'Không tìm thấy phòng.', HttpStatus.NOT_FOUND);
+    }
+
+    let viewerRole: RoomMemberRole | null = null;
+    if (viewer) {
+      const inSlice = memberRows.find((m) => m.playerId === viewer.player.id);
+      if (inSlice) {
+        viewerRole = inSlice.role;
+      } else if (memberRows.length === 100) {
+        const extraLookup = await this.prismaService.db.roomMember.findUnique({
+          where: { roomId_playerId: { roomId: room.id, playerId: viewer.player.id } },
+          select: { role: true, status: true },
+        });
+        if (extraLookup?.status === 'active') {
+          viewerRole = extraLookup.role;
+        }
+      }
+    }
+
+    if (room.visibility !== 'public' && viewerRole === null && !isPlatformAdmin(viewer)) {
+      throw new DomainException('ROOM_NOT_FOUND', 'Không tìm thấy phòng.', HttpStatus.NOT_FOUND);
+    }
+
+    const activePlayers =
+      memberRows.length < 100
+        ? memberRows.filter((m) => m.role !== 'spectator').length
+        : await this.prismaService.db.roomMember.count({
+            where: { roomId: room.id, status: 'active', role: { not: 'spectator' } },
+          });
+
+    const members: RoomMemberPublic[] = memberRows.map((m) => ({
+      memberId: m.id,
+      playerId: m.player.id,
+      displayName: m.player.displayName,
+      avatarUrl: m.player.avatarUrl,
+      isGuest: m.player.authUserId === null,
+      role: m.role,
+      status: m.status,
+      isReady: m.isReady,
+      joinedAt: m.joinedAt.toISOString(),
+    }));
+
+    const roomSummary: RoomSummary = {
+      id: room.id,
+      roomCode: room.roomCode,
+      name: room.name,
+      description: room.description,
+      playMode: room.playMode,
+      visibility: room.visibility,
+      hasPassword: Boolean(room.passwordHash),
+      status: room.status,
+      maxPlayers: room.maxPlayers,
+      activePlayers,
+      allowGuests: room.allowGuests,
+      allowSpectators: room.allowSpectators,
+      ownerPlayerId: room.ownerPlayerId,
+      tournamentId: tournamentRow?.id ?? null,
+      viewerRole,
+      createdAt: room.createdAt.toISOString(),
+    };
 
     let tournamentBrief: TournamentBrief | null = null;
     let currentStage: StageBrief | null = null;
@@ -1286,7 +1365,7 @@ export class RoomsService {
 
     return {
       room: roomSummary,
-      members: membersPage.items,
+      members,
       onlinePlayerIds: this.realtimeBus.getOnlinePlayerIds(resolvedRoomId),
       tournament: tournamentBrief,
       currentStage,

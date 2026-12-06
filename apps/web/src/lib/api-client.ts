@@ -9,7 +9,6 @@ import {
   GameListResponseSchema,
   type JoinRoomRequest,
   JoinRoomResponseSchema,
-  LivenessResponseSchema,
   type MatchActionRequest,
   MatchActionResponseSchema,
   type MatchView,
@@ -27,7 +26,6 @@ import {
   RegisterAccountResponseSchema,
   type RoomMemberPublic,
   RoomMemberMutationResponseSchema,
-  RoomMembersPageResponseSchema,
   RoomResponseSchema,
   type RoomSnapshot,
   RoomSnapshotResponseSchema,
@@ -173,14 +171,6 @@ export async function fetchReadiness(signal?: AbortSignal): Promise<{
   };
 }
 
-export async function fetchLiveness(signal?: AbortSignal) {
-  const envelope = await requestJson('/health/live', LivenessResponseSchema, {
-    signal,
-    skipAuthHeader: true,
-  });
-  return envelope.data;
-}
-
 export async function fetchMe(signal?: AbortSignal): Promise<PlayerIdentity | null> {
   try {
     const envelope = await requestJson('/me', MeResponseSchema, { signal });
@@ -319,33 +309,6 @@ export async function rematchRoom(roomId: string): Promise<void> {
     method: 'POST',
     body: {},
   });
-}
-
-export async function fetchRoom(roomId: string, signal?: AbortSignal): Promise<RoomSummary> {
-  const envelope = await requestJson(`/rooms/${encodeURIComponent(roomId)}`, RoomResponseSchema, {
-    signal,
-  });
-  return envelope.data;
-}
-
-export async function fetchRoomMembers(
-  roomId: string,
-  cursor?: string,
-  signal?: AbortSignal,
-): Promise<{
-  readonly items: readonly RoomMemberPublic[];
-  readonly nextCursor: string | null;
-}> {
-  const params = new URLSearchParams({ limit: '50' });
-  if (cursor) {
-    params.set('cursor', cursor);
-  }
-  const envelope = await requestJson(
-    `/rooms/${encodeURIComponent(roomId)}/members?${params.toString()}`,
-    RoomMembersPageResponseSchema,
-    { signal },
-  );
-  return { items: envelope.data, nextCursor: envelope.nextCursor };
 }
 
 export async function leaveRoom(roomId: string): Promise<RoomMemberPublic> {

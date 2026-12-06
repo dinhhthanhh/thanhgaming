@@ -2,7 +2,7 @@
 
 import type { CaroPublicState, MatchView, SocketAck } from '@thanhgaming/contracts';
 import { Eye, Loader2, Swords, Trophy } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import type { Socket } from 'socket.io-client';
 import { ApiClientError, submitMatchActionHttp } from '@/lib/api-client';
 
@@ -13,11 +13,21 @@ interface CaroBoardProps {
   readonly onMatchUpdated: (updated: MatchView) => void;
 }
 
-export function CaroBoard({ match, viewerId, socket, onMatchUpdated }: CaroBoardProps) {
+export const CaroBoard = memo(function CaroBoard({
+  match,
+  viewerId,
+  socket,
+  onMatchUpdated,
+}: CaroBoardProps) {
   const [isSending, setIsSending] = useState(false);
   const [moveError, setMoveError] = useState<string | null>(null);
 
   const state = match.publicState as CaroPublicState | null;
+  const winningSet = useMemo(
+    () => new Set((state?.winningLine ?? []).map((pt) => `${pt.row}:${pt.col}`)),
+    [state?.winningLine],
+  );
+
   if (!state) {
     return (
       <div className="rounded-2xl border border-slate-800 bg-slate-950/70 p-6 text-center text-sm text-slate-400">
@@ -31,8 +41,6 @@ export function CaroBoard({ match, viewerId, socket, onMatchUpdated }: CaroBoard
   const mySide = viewerId ? (match.sides.find((s) => s.playerId === viewerId) ?? null) : null;
   const isMyTurn =
     match.status === 'in_progress' && mySide !== null && state.activeSide === mySide.sideNo;
-
-  const winningSet = new Set((state.winningLine ?? []).map((pt) => `${pt.row}:${pt.col}`));
 
   const handleCellClick = async (row: number, col: number) => {
     if (!isMyTurn || isSending) {
@@ -190,4 +198,4 @@ export function CaroBoard({ match, viewerId, socket, onMatchUpdated }: CaroBoard
       </div>
     </div>
   );
-}
+});

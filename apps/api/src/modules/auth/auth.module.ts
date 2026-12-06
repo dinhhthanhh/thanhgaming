@@ -31,7 +31,7 @@ import {
   getOrCreateRequestId,
   type RequestWithContext,
 } from '../../common/http/request-context.js';
-import { CurrentActor, RequireAccountGuard, RequireAuthGuard } from './auth.guard.js';
+import { CurrentActor, RequireAuthGuard } from './auth.guard.js';
 import { AuthService } from './auth.service.js';
 import { SOCKET_TICKET_TTL_SECONDS, TokenService } from './token.service.js';
 
@@ -122,7 +122,7 @@ export class AuthController {
 @Global()
 @Module({
   controllers: [AuthController],
-  providers: [TokenService, AuthService, RequireAuthGuard, RequireAccountGuard],
-  exports: [TokenService, AuthService, RequireAuthGuard, RequireAccountGuard],
+  providers: [TokenService, AuthService, RequireAuthGuard],
+  exports: [TokenService, AuthService, RequireAuthGuard],
 })
 export class AuthModule {}

@@ -29,7 +29,7 @@ import { RoomsModule } from '../rooms/rooms.module.js';
 import { RoomsService } from '../rooms/rooms.service.js';
 import { TournamentsModule } from '../tournaments/tournaments.module.js';
 import { TournamentsService } from '../tournaments/tournaments.service.js';
-import { RealtimeEventsBus, toPlayerChannel, toRoomChannel } from './realtime-bus.service.js';
+import { RealtimeEventsBus, toRoomChannel } from './realtime-bus.service.js';
 
 interface SocketState {
   actor?: AuthenticatedActor;
@@ -93,7 +93,6 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayDisconnect {
         .authenticateHandshake({ rawToken, cookieHeader })
         .then((actor) => {
           socket.data.actor = actor;
-          void socket.join(toPlayerChannel(actor.player.id));
           next();
         })
         .catch((err: unknown) => {

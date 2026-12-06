@@ -945,6 +945,10 @@ export class TournamentsService implements OnModuleDestroy {
         },
       });
 
+      let finalStatus: MatchView['status'] = match.status;
+      let finalOutcome: MatchView['outcome'] = match.outcome;
+      let finalWinnerSideNo: number | null = match.winnerSideNo;
+
       if (transition.finished) {
         let resolvedWinnerSideNo: number | null = transition.winnerSideNo;
         let resolvedOutcome = transition.outcome ?? 'draw';
@@ -954,6 +958,10 @@ export class TournamentsService implements OnModuleDestroy {
           resolvedWinnerSideNo = 1;
           resolvedOutcome = 'side_win';
         }
+
+        finalStatus = 'completed';
+        finalOutcome = resolvedOutcome;
+        finalWinnerSideNo = resolvedWinnerSideNo;
 
         await tx.match.update({
           where: { id: match.id },
@@ -1043,28 +1051,29 @@ export class TournamentsService implements OnModuleDestroy {
         }
       }
 
-      const refreshed = await tx.match.findUniqueOrThrow({
-        where: { id: match.id },
-        include: {
-          sides: {
-            orderBy: { sideNo: 'asc' },
-            include: {
-              stageParticipant: {
-                include: {
-                  tournamentParticipant: {
-                    include: { player: { select: { id: true, displayName: true } } },
-                  },
-                },
-              },
-            },
+      // Build MatchView directly in memory without a redundant 4-table JOIN round-trip
+      const inMemoryUpdated = {
+        ...match,
+        status: finalStatus,
+        outcome: finalOutcome,
+        winnerSideNo: finalWinnerSideNo,
+        sides: match.sides.map((s) => ({
+          ...s,
+          isWinner: finalWinnerSideNo !== null ? s.sideNo === finalWinnerSideNo : s.isWinner,
+        })),
+        sessions: [
+          {
+            ...session,
+            stateVersion: transition.nextStateVersion,
+            authoritativeState: transition.nextState,
+            turnStageParticipantId: nextTurnParticipantId,
           },
-          sessions: { take: 1 },
-        },
-      });
+        ],
+      };
 
       return {
         roomId: match.stage.tournament.roomId,
-        view: this.mapMatchToView(refreshed, new Date().toISOString()),
+        view: this.mapMatchToView(inMemoryUpdated, new Date().toISOString()),
         completedNow: transition.finished,
       };
     });
@@ -1351,7 +1360,6 @@ export class TournamentsService implements OnModuleDestroy {
         where: { id: attempt.id },
         data: {
           status: 'validated',
-          rawSubmission: rawSubmission as Prisma.InputJsonObject,
           validatedResult: { completed: true } as Prisma.InputJsonObject,
           normalizedMetrics: {
             movesCount: verified.movesCount,
@@ -1390,7 +1398,6 @@ export class TournamentsService implements OnModuleDestroy {
       where: { id: attempt.id },
       data: {
         status: 'validated',
-        rawSubmission: rawSubmission as Prisma.InputJsonObject,
         validatedResult: {
           score: verifiedScore.verifiedScore,
           flaps: verifiedScore.flaps,

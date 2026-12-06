@@ -21,24 +21,6 @@ export class RequireAuthGuard implements CanActivate {
   }
 }
 
-@Injectable()
-export class RequireAccountGuard implements CanActivate {
-  constructor(@Inject(AuthService) private readonly authService: AuthService) {}
-
-  async canActivate(context: ExecutionContext): Promise<boolean> {
-    const req = context.switchToHttp().getRequest<RequestWithContext>();
-    const actor = await this.authService.requireActor(req);
-    if (actor.player.isGuest || !actor.authUserId) {
-      throw new DomainException(
-        'ROLE_FORBIDDEN',
-        'Chỉ tài khoản đã đăng nhập mới có quyền thực hiện thao tác này (Guest không được tạo phòng).',
-        HttpStatus.FORBIDDEN,
-      );
-    }
-    return true;
-  }
-}
-
 export const CurrentActor = createParamDecorator(
   (_data: unknown, ctx: ExecutionContext): AuthenticatedActor => {
     const req = ctx.switchToHttp().getRequest<RequestWithContext>();

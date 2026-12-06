@@ -32,7 +32,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Socket } from 'socket.io-client';
 import { TournamentArena } from '@/features/tournament/tournament-arena';
 import {
@@ -66,6 +66,48 @@ const ASSIGNABLE_ROLES: readonly AssignableRoomRole[] = [
   'player',
   'spectator',
 ];
+
+function applyMemberUpdateToSnapshot(
+  prev: RoomSnapshot | null,
+  member: RoomMemberPublic,
+  viewerId: string | null,
+): RoomSnapshot | null {
+  if (!prev) return prev;
+  const exists = prev.members.some((m) => m.playerId === member.playerId);
+  const nextMembers = exists
+    ? prev.members.map((m) => (m.playerId === member.playerId ? member : m))
+    : [...prev.members, member];
+  const activeCount = nextMembers.filter(
+    (m) => m.status === 'active' && m.role !== 'spectator',
+  ).length;
+  const nextViewerRole = member.playerId === viewerId ? member.role : prev.room.viewerRole;
+  return {
+    ...prev,
+    members: nextMembers,
+    room: {
+      ...prev.room,
+      activePlayers: activeCount,
+      viewerRole: nextViewerRole,
+    },
+  };
+}
+
+function removeMemberFromSnapshot(
+  prev: RoomSnapshot | null,
+  playerId: string,
+): RoomSnapshot | null {
+  if (!prev) return prev;
+  const nextMembers = prev.members.filter((m) => m.playerId !== playerId);
+  const activeCount = nextMembers.filter(
+    (m) => m.status === 'active' && m.role !== 'spectator',
+  ).length;
+  return {
+    ...prev,
+    members: nextMembers,
+    onlinePlayerIds: prev.onlinePlayerIds.filter((id) => id !== playerId),
+    room: { ...prev.room, activePlayers: activeCount },
+  };
+}
 
 async function queryLobbyBundle(
   roomId: string,
@@ -107,12 +149,32 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     readonly message: string;
   } | null>(null);
 
-  const syncFromServer = async (signal?: AbortSignal) => {
-    const bundle = await queryLobbyBundle(roomId, signal);
-    setLoadError(null);
-    setSnapshot(bundle.snapshot);
-    setViewer(bundle.me);
-  };
+  const syncFromServer = useCallback(
+    async (signal?: AbortSignal) => {
+      const bundle = await queryLobbyBundle(roomId, signal);
+      setLoadError(null);
+      setSnapshot(bundle.snapshot);
+      setViewer(bundle.me);
+    },
+    [roomId],
+  );
+
+  const inFlightSnapshotRef = useRef<Promise<void> | null>(null);
+  const refreshSnapshotOnly = useCallback((): Promise<void> => {
+    if (inFlightSnapshotRef.current) {
+      return inFlightSnapshotRef.current;
+    }
+    const task = fetchRoomSnapshot(roomId)
+      .then((next) => {
+        setLoadError(null);
+        setSnapshot(next);
+      })
+      .finally(() => {
+        inFlightSnapshotRef.current = null;
+      });
+    inFlightSnapshotRef.current = task;
+    return task;
+  }, [roomId]);
 
   // Initial HTTP snapshot load
   useEffect(() => {
@@ -182,34 +244,11 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     });
 
     socket.on('room:member:joined', (member: RoomMemberPublic) => {
-      setSnapshot((prev) => {
-        if (!prev) return prev;
-        const exists = prev.members.some((m) => m.playerId === member.playerId);
-        const nextMembers = exists
-          ? prev.members.map((m) => (m.playerId === member.playerId ? member : m))
-          : [...prev.members, member];
-        const activeCount = nextMembers.filter(
-          (m) => m.status === 'active' && m.role !== 'spectator',
-        ).length;
-        return {
-          ...prev,
-          members: nextMembers,
-          room: { ...prev.room, activePlayers: activeCount },
-        };
-      });
+      setSnapshot((prev) => applyMemberUpdateToSnapshot(prev, member, viewerId));
     });
 
     socket.on('room:member:updated', (member: RoomMemberPublic) => {
-      setSnapshot((prev) => {
-        if (!prev) return prev;
-        const nextMembers = prev.members.map((m) => (m.playerId === member.playerId ? member : m));
-        const nextViewerRole = member.playerId === viewerId ? member.role : prev.room.viewerRole;
-        return {
-          ...prev,
-          members: nextMembers,
-          room: { ...prev.room, viewerRole: nextViewerRole },
-        };
-      });
+      setSnapshot((prev) => applyMemberUpdateToSnapshot(prev, member, viewerId));
     });
 
     socket.on('room:member:left', (evt: RoomMemberLeftEvent) => {
@@ -225,48 +264,36 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
         return;
       }
 
-      setSnapshot((prev) => {
-        if (!prev) return prev;
-        const nextMembers = prev.members.filter((m) => m.playerId !== evt.playerId);
-        const activeCount = nextMembers.filter(
-          (m) => m.status === 'active' && m.role !== 'spectator',
-        ).length;
-        return {
-          ...prev,
-          members: nextMembers,
-          onlinePlayerIds: prev.onlinePlayerIds.filter((id) => id !== evt.playerId),
-          room: { ...prev.room, activePlayers: activeCount },
-        };
-      });
+      setSnapshot((prev) => removeMemberFromSnapshot(prev, evt.playerId));
     });
 
     socket.on('room:presence', (evt: RoomPresenceEvent) => {
       if (evt.roomId !== roomId) return;
       setSnapshot((prev) => {
         if (!prev) return prev;
-        const set = new Set(prev.onlinePlayerIds);
+        const alreadyOnline = prev.onlinePlayerIds.includes(evt.playerId);
         if (evt.onlineStatus === 'online') {
-          set.add(evt.playerId);
-        } else {
-          set.delete(evt.playerId);
+          return alreadyOnline
+            ? prev
+            : { ...prev, onlinePlayerIds: [...prev.onlinePlayerIds, evt.playerId] };
         }
-        return { ...prev, onlinePlayerIds: Array.from(set) };
+        return alreadyOnline
+          ? { ...prev, onlinePlayerIds: prev.onlinePlayerIds.filter((id) => id !== evt.playerId) }
+          : prev;
       });
     });
 
     socket.on('tournament:updated', () => {
-      void queryLobbyBundle(roomId)
-        .then((b) => setSnapshot(b.snapshot))
-        .catch(() => undefined);
+      void refreshSnapshotOnly().catch(() => undefined);
     });
 
     socket.connect();
 
     const heartbeatTimer = setInterval(() => {
-      if (socket.connected) {
+      if (socket.connected && (typeof document === 'undefined' || !document.hidden)) {
         socket.emit('presence:ping', { clientTime: new Date().toISOString() });
       }
-    }, 25_000);
+    }, 45_000);
 
     return () => {
       clearInterval(heartbeatTimer);
@@ -277,7 +304,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
       socketRef.current = null;
       setActiveSocket(null);
     };
-  }, [roomId, viewerId]);
+  }, [refreshSnapshotOnly, roomId, viewerId]);
 
   const handleManualRefresh = () => {
     setIsRefreshing(true);
@@ -339,8 +366,8 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     setFeedback(null);
     setIsSwitchingSeat(true);
     try {
-      await switchRoomSeat(roomId, seat);
-      await syncFromServer();
+      const updated = await switchRoomSeat(roomId, seat);
+      setSnapshot((prev) => applyMemberUpdateToSnapshot(prev, updated, viewerId));
       setFeedback({
         kind: 'success',
         message:
@@ -363,39 +390,22 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     setIsTogglingReady(true);
     try {
       const sock = socketRef.current;
-      if (sock?.connected) {
-        const updated = await new Promise<RoomMemberPublic>((resolve, reject) => {
-          sock.emit(
-            'player:ready:set',
-            { roomId, ready: nextReady },
-            (ack?: SocketAck<RoomMemberPublic>) => {
-              if (ack?.ok) {
-                resolve(ack.data);
-              } else {
-                reject(new Error(ack?.error.message ?? 'Không thể đổi trạng thái sẵn sàng.'));
-              }
-            },
-          );
-        });
-        setSnapshot((prev) =>
-          prev
-            ? {
-                ...prev,
-                members: prev.members.map((m) => (m.playerId === updated.playerId ? updated : m)),
-              }
-            : prev,
-        );
-      } else {
-        const updated = await setRoomReadyHttp(roomId, nextReady);
-        setSnapshot((prev) =>
-          prev
-            ? {
-                ...prev,
-                members: prev.members.map((m) => (m.playerId === updated.playerId ? updated : m)),
-              }
-            : prev,
-        );
-      }
+      const updated = sock?.connected
+        ? await new Promise<RoomMemberPublic>((resolve, reject) => {
+            sock.emit(
+              'player:ready:set',
+              { roomId, ready: nextReady },
+              (ack?: SocketAck<RoomMemberPublic>) => {
+                if (ack?.ok) {
+                  resolve(ack.data);
+                } else {
+                  reject(new Error(ack?.error.message ?? 'Không thể đổi trạng thái sẵn sàng.'));
+                }
+              },
+            );
+          })
+        : await setRoomReadyHttp(roomId, nextReady);
+      setSnapshot((prev) => applyMemberUpdateToSnapshot(prev, updated, viewerId));
     } catch (err) {
       setFeedback({
         kind: 'error',
@@ -443,8 +453,8 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     setFeedback(null);
     setBusyMemberId(target.memberId);
     try {
-      await updateRoomMemberRole(roomId, target.playerId, newRole);
-      await syncFromServer();
+      const updated = await updateRoomMemberRole(roomId, target.playerId, newRole);
+      setSnapshot((prev) => applyMemberUpdateToSnapshot(prev, updated, viewerId));
       setFeedback({
         kind: 'success',
         message: `Đã chuyển ${target.displayName} sang vai trò ${ROOM_ROLE_LABELS[newRole]}.`,
@@ -468,7 +478,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
       } else {
         await banRoomMember(roomId, target.playerId);
       }
-      await syncFromServer();
+      setSnapshot((prev) => removeMemberFromSnapshot(prev, target.playerId));
       setFeedback({
         kind: 'success',
         message:
@@ -485,6 +495,11 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
       setBusyMemberId(null);
     }
   };
+
+  const onlineSet = useMemo(
+    () => new Set(snapshot?.onlinePlayerIds ?? []),
+    [snapshot?.onlinePlayerIds],
+  );
 
   if (isLoading) {
     return (
@@ -526,8 +541,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     );
   }
 
-  const { room, members, onlinePlayerIds } = snapshot;
-  const onlineSet = new Set(onlinePlayerIds);
+  const { room, members } = snapshot;
   const viewerRole = room.viewerRole;
   const isOwner = Boolean(viewer && room.ownerPlayerId === viewer.id) || viewerRole === 'owner';
   const isRoomOpen =
@@ -961,7 +975,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
         snapshot={snapshot}
         viewer={viewer}
         socket={activeSocket}
-        onSnapshotRefresh={syncFromServer}
+        onSnapshotRefresh={refreshSnapshotOnly}
       />
 
       {/* Danh sách người chơi trong phòng */}

@@ -2,7 +2,7 @@
 
 import { FlappyBirdConfigSchema, getFlappyPipeCenterY } from '@thanhgaming/contracts';
 import { Loader2, Trophy } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 interface FlappyBirdCanvasProps {
   readonly publicSeed: string;
@@ -22,7 +22,49 @@ const BIRD_RADIUS = 13;
 const PIPE_WIDTH = 52;
 const PIPE_SPACING = 195;
 
-export function FlappyBirdCanvas({
+function drawScene(
+  ctx: CanvasRenderingContext2D,
+  birdY: number,
+  pipes: readonly { x: number; centerY: number }[],
+  halfGap: number,
+  showReadyOverlay: boolean,
+): void {
+  ctx.fillStyle = '#0c162d';
+  ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+
+  ctx.fillStyle = '#10b981';
+  for (const pipe of pipes) {
+    const topH = Math.max(0, pipe.centerY - halfGap);
+    const bottomY = pipe.centerY + halfGap;
+    ctx.fillRect(pipe.x, 0, PIPE_WIDTH, topH);
+    ctx.fillRect(pipe.x, bottomY, PIPE_WIDTH, CANVAS_H - 18 - bottomY);
+  }
+
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(0, CANVAS_H - 18, CANVAS_W, 18);
+
+  ctx.beginPath();
+  ctx.arc(BIRD_X, birdY, BIRD_RADIUS, 0, Math.PI * 2);
+  ctx.fillStyle = '#fbbf24';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#fef3c7';
+  ctx.stroke();
+
+  if (showReadyOverlay) {
+    ctx.fillStyle = 'rgba(9, 13, 22, 0.65)';
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Chạm màn hình hoặc bấm Phím Cách', CANVAS_W / 2, CANVAS_H / 2 - 8);
+    ctx.fillStyle = '#a5b4fc';
+    ctx.font = '13px sans-serif';
+    ctx.fillText('để bắt đầu vỗ cánh vượt ống!', CANVAS_W / 2, CANVAS_H / 2 + 18);
+  }
+}
+
+export const FlappyBirdCanvas = memo(function FlappyBirdCanvas({
   publicSeed,
   config,
   isSubmitting,
@@ -30,6 +72,11 @@ export function FlappyBirdCanvas({
 }: FlappyBirdCanvasProps) {
   const parsedCfg = useMemo(() => FlappyBirdConfigSchema.parse(config), [config]);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const onFinishRunRef = useRef(onFinishRun);
+
+  useEffect(() => {
+    onFinishRunRef.current = onFinishRun;
+  }, [onFinishRun]);
 
   const [liveScore, setLiveScore] = useState(0);
   const [runPhase, setRunPhase] = useState<'ready' | 'playing' | 'crashed'>('ready');
@@ -96,6 +143,15 @@ export function FlappyBirdCanvas({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const halfGap = parsedCfg.pipeGap / 2;
+
+    // Static single-frame paint when waiting or crashed (0% idle CPU / battery usage)
+    if (runPhase !== 'playing') {
+      const st = engineRef.current;
+      drawScene(ctx, st.birdY, st.pipes, halfGap, runPhase === 'ready');
+      return;
+    }
+
     let rafId = 0;
     let lastTime = performance.now();
 
@@ -104,7 +160,7 @@ export function FlappyBirdCanvas({
       const durationMs = Math.max(150, Math.round(performance.now() - st.startedAtMs));
       phaseRef.current = 'crashed';
       setRunPhase('crashed');
-      onFinishRun({
+      onFinishRunRef.current({
         score: st.score,
         flaps: st.flaps,
         clientDurationMs: durationMs,
@@ -116,92 +172,56 @@ export function FlappyBirdCanvas({
       lastTime = now;
       const st = engineRef.current;
 
-      if (runPhase === 'playing') {
-        st.birdVy += 0.34 * dt;
-        st.birdY += st.birdVy * dt;
+      st.birdVy += 0.34 * dt;
+      st.birdY += st.birdVy * dt;
 
+      for (const pipe of st.pipes) {
+        pipe.x -= parsedCfg.pipeSpeed * dt;
+        if (!pipe.passed && pipe.x + PIPE_WIDTH < BIRD_X) {
+          pipe.passed = true;
+          st.score += 1;
+          setLiveScore(st.score);
+        }
+      }
+
+      const rightmost = st.pipes[st.pipes.length - 1];
+      if (rightmost && rightmost.x < CANVAS_W - PIPE_SPACING) {
+        const idx = st.nextPipeIdx;
+        st.nextPipeIdx += 1;
+        st.pipes.push({
+          index: idx,
+          x: rightmost.x + PIPE_SPACING,
+          centerY: getFlappyPipeCenterY(publicSeed, idx),
+          passed: false,
+        });
+      }
+      if (st.pipes[0] && st.pipes[0].x < -PIPE_WIDTH - 20) {
+        st.pipes.shift();
+      }
+
+      let crashedNow = false;
+      if (st.birdY - BIRD_RADIUS < 0 || st.birdY + BIRD_RADIUS > CANVAS_H - 18) {
+        crashedNow = true;
+      } else {
         for (const pipe of st.pipes) {
-          pipe.x -= parsedCfg.pipeSpeed * dt;
-          if (!pipe.passed && pipe.x + PIPE_WIDTH < BIRD_X) {
-            pipe.passed = true;
-            st.score += 1;
-            setLiveScore(st.score);
-          }
-        }
-
-        const rightmost = st.pipes[st.pipes.length - 1];
-        if (rightmost && rightmost.x < CANVAS_W - PIPE_SPACING) {
-          const idx = st.nextPipeIdx;
-          st.nextPipeIdx += 1;
-          st.pipes.push({
-            index: idx,
-            x: rightmost.x + PIPE_SPACING,
-            centerY: getFlappyPipeCenterY(publicSeed, idx),
-            passed: false,
-          });
-        }
-        if (st.pipes[0] && st.pipes[0].x < -PIPE_WIDTH - 20) {
-          st.pipes.shift();
-        }
-
-        // Ground / ceiling collision
-        if (st.birdY - BIRD_RADIUS < 0 || st.birdY + BIRD_RADIUS > CANVAS_H - 18) {
-          finishCrash();
-        } else {
-          // Pipe collision
-          const halfGap = parsedCfg.pipeGap / 2;
-          for (const pipe of st.pipes) {
-            const withinX =
-              BIRD_X + BIRD_RADIUS > pipe.x && BIRD_X - BIRD_RADIUS < pipe.x + PIPE_WIDTH;
-            if (withinX) {
-              const hitTop = st.birdY - BIRD_RADIUS < pipe.centerY - halfGap;
-              const hitBottom = st.birdY + BIRD_RADIUS > pipe.centerY + halfGap;
-              if (hitTop || hitBottom) {
-                finishCrash();
-                break;
-              }
+          const withinX =
+            BIRD_X + BIRD_RADIUS > pipe.x && BIRD_X - BIRD_RADIUS < pipe.x + PIPE_WIDTH;
+          if (withinX) {
+            const hitTop = st.birdY - BIRD_RADIUS < pipe.centerY - halfGap;
+            const hitBottom = st.birdY + BIRD_RADIUS > pipe.centerY + halfGap;
+            if (hitTop || hitBottom) {
+              crashedNow = true;
+              break;
             }
           }
         }
       }
 
-      // Draw Sky
-      ctx.fillStyle = '#0c162d';
-      ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+      drawScene(ctx, st.birdY, st.pipes, halfGap, false);
 
-      // Draw Pipes
-      const halfGap = parsedCfg.pipeGap / 2;
-      ctx.fillStyle = '#10b981';
-      for (const pipe of st.pipes) {
-        const topH = Math.max(0, pipe.centerY - halfGap);
-        const bottomY = pipe.centerY + halfGap;
-        ctx.fillRect(pipe.x, 0, PIPE_WIDTH, topH);
-        ctx.fillRect(pipe.x, bottomY, PIPE_WIDTH, CANVAS_H - 18 - bottomY);
-      }
-
-      // Draw Ground
-      ctx.fillStyle = '#1e293b';
-      ctx.fillRect(0, CANVAS_H - 18, CANVAS_W, 18);
-
-      // Draw Bird
-      ctx.beginPath();
-      ctx.arc(BIRD_X, st.birdY, BIRD_RADIUS, 0, Math.PI * 2);
-      ctx.fillStyle = '#fbbf24';
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = '#fef3c7';
-      ctx.stroke();
-
-      if (runPhase === 'ready') {
-        ctx.fillStyle = 'rgba(9, 13, 22, 0.65)';
-        ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 16px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('Chạm màn hình hoặc bấm Phím Cách', CANVAS_W / 2, CANVAS_H / 2 - 8);
-        ctx.fillStyle = '#a5b4fc';
-        ctx.font = '13px sans-serif';
-        ctx.fillText('để bắt đầu vỗ cánh vượt ống!', CANVAS_W / 2, CANVAS_H / 2 + 18);
+      if (crashedNow) {
+        finishCrash();
+        return;
       }
 
       rafId = requestAnimationFrame(renderLoop);
@@ -209,7 +229,7 @@ export function FlappyBirdCanvas({
 
     rafId = requestAnimationFrame(renderLoop);
     return () => cancelAnimationFrame(rafId);
-  }, [onFinishRun, parsedCfg.pipeGap, parsedCfg.pipeSpeed, publicSeed, runPhase]);
+  }, [parsedCfg.pipeGap, parsedCfg.pipeSpeed, publicSeed, runPhase]);
 
   return (
     <div className="mx-auto max-w-[390px] space-y-3 rounded-2xl border border-slate-800 bg-slate-950/80 p-4 text-center">
@@ -246,4 +266,4 @@ export function FlappyBirdCanvas({
       )}
     </div>
   );
-}
+});

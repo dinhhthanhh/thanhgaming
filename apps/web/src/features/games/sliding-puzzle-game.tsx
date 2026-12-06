@@ -6,7 +6,7 @@ import {
   slideTileIfValid,
 } from '@thanhgaming/contracts';
 import { CheckCircle2, Loader2, RotateCcw } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 
 interface SlidingPuzzleGameProps {
   readonly seed: string;
@@ -15,7 +15,7 @@ interface SlidingPuzzleGameProps {
   readonly onComplete: (submission: { moves: number[] }) => void;
 }
 
-export function SlidingPuzzleGame({
+export const SlidingPuzzleGame = memo(function SlidingPuzzleGame({
   seed,
   config,
   isSubmitting,
@@ -121,4 +121,4 @@ export function SlidingPuzzleGame({
       )}
     </div>
   );
-}
+});

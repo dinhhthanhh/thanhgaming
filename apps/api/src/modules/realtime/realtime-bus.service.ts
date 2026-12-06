@@ -5,10 +5,6 @@ export function toRoomChannel(roomId: string): string {
   return `room:${roomId}`;
 }
 
-export function toPlayerChannel(playerId: string): string {
-  return `player:${playerId}`;
-}
-
 @Injectable()
 export class RealtimeEventsBus {
   private server: Server | null = null;
@@ -123,10 +119,6 @@ export class RealtimeEventsBus {
 
   emitToRoom(roomId: string, event: string, payload: unknown): void {
     this.server?.to(toRoomChannel(roomId)).emit(event, payload);
-  }
-
-  emitToPlayer(playerId: string, event: string, payload: unknown): void {
-    this.server?.to(toPlayerChannel(playerId)).emit(event, payload);
   }
 }
 

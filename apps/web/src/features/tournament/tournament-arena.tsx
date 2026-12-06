@@ -25,7 +25,7 @@ import {
   Trash2,
   Trophy,
 } from 'lucide-react';
-import { type FormEvent, useEffect, useState } from 'react';
+import { memo, type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import type { Socket } from 'socket.io-client';
 import { CaroBoard } from '@/features/games/caro-board';
 import { CoCaNguaBoard } from '@/features/games/co-ca-ngua-board';
@@ -66,6 +66,33 @@ function formatCountdown(remainingSec: number): string {
   const secs = clamped % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
+
+const StageCountdownBadge = memo(function StageCountdownBadge({
+  deadlineIso,
+}: {
+  readonly deadlineIso: string;
+}) {
+  const [remainingSeconds, setRemainingSeconds] = useState<number>(() =>
+    Math.max(0, Math.ceil((new Date(deadlineIso).getTime() - Date.now()) / 1000)),
+  );
+
+  useEffect(() => {
+    const deadlineMs = new Date(deadlineIso).getTime();
+    const tick = () => {
+      const diffSec = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
+      setRemainingSeconds((prev) => (prev === diffSec ? prev : diffSec));
+    };
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [deadlineIso]);
+
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 font-mono text-xs font-bold text-amber-200">
+      <Clock className="h-3.5 w-3.5 text-amber-400" />
+      {formatCountdown(remainingSeconds)}
+    </span>
+  );
+});
 
 export function TournamentArena({
   snapshot,
@@ -122,7 +149,11 @@ export function TournamentArena({
   const [isSubmittingAttempt, setIsSubmittingAttempt] = useState(false);
 
   const [leaderboard, setLeaderboard] = useState<StageLeaderboardView | null>(null);
-  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
+  const matchesCountRef = useRef(0);
+
+  useEffect(() => {
+    matchesCountRef.current = matches.length;
+  }, [matches.length]);
 
   // Load compatible games when Host opens Stage Builder (or when tournament has 0 stages)
   const shouldLoadGames = isHostAdmin && (builderOpen || (tournament?.stages.length ?? 0) === 0);
@@ -139,25 +170,6 @@ export function TournamentArena({
       .catch(() => undefined);
     return () => controller.abort();
   }, [room.playMode, shouldLoadGames]);
-
-  // Countdown clock for running stage
-  const stageDeadlineIso = activeStage?.status === 'running' ? activeStage.deadlineAt : null;
-  useEffect(() => {
-    if (!stageDeadlineIso) {
-      return;
-    }
-    const deadlineMs = new Date(stageDeadlineIso).getTime();
-    const tick = () => {
-      const diffSec = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
-      setRemainingSeconds(diffSec);
-    };
-    const timer = setInterval(tick, 1000);
-    const immediate = setTimeout(tick, 0);
-    return () => {
-      clearTimeout(immediate);
-      clearInterval(timer);
-    };
-  }, [stageDeadlineIso]);
 
   // Load stage matches / player session / leaderboard whenever activeStage changes
   const activeStageId = activeStage?.id ?? null;
@@ -235,7 +247,7 @@ export function TournamentArena({
     };
 
     const onMatchCompleted = () => {
-      if (activeStageId && room.playMode === 'head_to_head') {
+      if (activeStageId && room.playMode === 'head_to_head' && matchesCountRef.current !== 1) {
         void fetchStageMatches(activeStageId)
           .then((list) => setMatches(list))
           .catch(() => undefined);
@@ -262,6 +274,40 @@ export function TournamentArena({
       socket.off('leaderboard:snapshot', onLeaderboard);
     };
   }, [activeStageId, onSnapshotRefresh, room.playMode, socket]);
+
+  const handleMatchUpdated = useCallback((updated: MatchView) => {
+    setMatches((prev) => prev.map((m) => (m.matchId === updated.matchId ? updated : m)));
+  }, []);
+
+  const activeAttemptId = activeAttempt?.attemptId ?? null;
+  const handleVoidSubmitAttempt = useCallback(
+    (submission: Record<string, unknown>) => {
+      if (!activeAttemptId || !activeStageId) return;
+      setIsSubmittingAttempt(true);
+      void submitStageAttempt(activeAttemptId, crypto.randomUUID(), submission)
+        .then(() =>
+          Promise.all([
+            fetchMyStageSession(activeStageId),
+            fetchStageLeaderboard(activeStageId).catch(() => null),
+          ]),
+        )
+        .then(([refreshedSess, refreshedBoard]) => {
+          setMySession(refreshedSess);
+          setActiveAttempt(null);
+          if (refreshedBoard) setLeaderboard(refreshedBoard);
+        })
+        .catch((err: unknown) => {
+          setArenaMessage({
+            kind: 'error',
+            text: err instanceof ApiClientError ? err.message : 'Chưa ghi nhận được kết quả.',
+          });
+        })
+        .finally(() => {
+          setIsSubmittingAttempt(false);
+        });
+    },
+    [activeAttemptId, activeStageId],
+  );
 
   if (!tournament) {
     return null;
@@ -402,28 +448,6 @@ export function TournamentArena({
       });
     } finally {
       setIsStartingAttempt(false);
-    }
-  };
-
-  const handleSubmitAttemptPayload = async (submission: Record<string, unknown>) => {
-    if (!activeAttempt || !activeStage) return;
-    setIsSubmittingAttempt(true);
-    try {
-      await submitStageAttempt(activeAttempt.attemptId, crypto.randomUUID(), submission);
-      const [refreshedSess, refreshedBoard] = await Promise.all([
-        fetchMyStageSession(activeStage.id),
-        fetchStageLeaderboard(activeStage.id).catch(() => null),
-      ]);
-      setMySession(refreshedSess);
-      setActiveAttempt(null);
-      if (refreshedBoard) setLeaderboard(refreshedBoard);
-    } catch (err) {
-      setArenaMessage({
-        kind: 'error',
-        text: err instanceof ApiClientError ? err.message : 'Chưa ghi nhận được kết quả.',
-      });
-    } finally {
-      setIsSubmittingAttempt(false);
     }
   };
 
@@ -594,7 +618,7 @@ export function TournamentArena({
                 <div>
                   <span className="block text-xs font-medium text-slate-300">Thể thức</span>
                   <p className="mt-2.5 text-xs font-semibold text-indigo-300">
-                    Đấu nhánh loại trực tiếp 1v1
+                    Đấu đối kháng theo bàn chơi
                   </p>
                 </div>
               )}
@@ -719,11 +743,11 @@ export function TournamentArena({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
-              {activeStage.status === 'running' && remainingSeconds !== null && (
-                <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 font-mono text-xs font-bold text-amber-200">
-                  <Clock className="h-3.5 w-3.5 text-amber-400" />
-                  {formatCountdown(remainingSeconds)}
-                </span>
+              {activeStage.status === 'running' && activeStage.deadlineAt && (
+                <StageCountdownBadge
+                  key={activeStage.deadlineAt}
+                  deadlineIso={activeStage.deadlineAt}
+                />
               )}
 
               {isHostAdmin &&
@@ -802,22 +826,14 @@ export function TournamentArena({
                       match={displayedMatch}
                       viewerId={viewerId}
                       socket={socket}
-                      onMatchUpdated={(updated) => {
-                        setMatches((prev) =>
-                          prev.map((m) => (m.matchId === updated.matchId ? updated : m)),
-                        );
-                      }}
+                      onMatchUpdated={handleMatchUpdated}
                     />
                   ) : (
                     <CaroBoard
                       match={displayedMatch}
                       viewerId={viewerId}
                       socket={socket}
-                      onMatchUpdated={(updated) => {
-                        setMatches((prev) =>
-                          prev.map((m) => (m.matchId === updated.matchId ? updated : m)),
-                        );
-                      }}
+                      onMatchUpdated={handleMatchUpdated}
                     />
                   ))}
               </div>
@@ -836,21 +852,21 @@ export function TournamentArena({
                     seed={mySession.publicSeed}
                     config={mySession.publicConfig}
                     isSubmitting={isSubmittingAttempt}
-                    onComplete={(sub) => void handleSubmitAttemptPayload(sub)}
+                    onComplete={handleVoidSubmitAttempt}
                   />
                 ) : mySession.gameKey === 'pikachu-matching' ? (
                   <PikachuGame
                     seed={mySession.publicSeed}
                     config={mySession.publicConfig}
                     isSubmitting={isSubmittingAttempt}
-                    onComplete={(sub) => void handleSubmitAttemptPayload(sub)}
+                    onComplete={handleVoidSubmitAttempt}
                   />
                 ) : (
                   <FlappyBirdCanvas
                     publicSeed={mySession.publicSeed}
                     config={mySession.publicConfig}
                     isSubmitting={isSubmittingAttempt}
-                    onFinishRun={(sub) => void handleSubmitAttemptPayload(sub)}
+                    onFinishRun={handleVoidSubmitAttempt}
                   />
                 )
               ) : (
