@@ -45,6 +45,7 @@ import {
   kickRoomMember,
   leaveRoom,
   setRoomReadyHttp,
+  switchRoomSeat,
   updateRoomMemberRole,
 } from '@/lib/api-client';
 import {
@@ -95,10 +96,11 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
   const [closeReason, setCloseReason] = useState('');
   const [isClosingRoom, setIsClosingRoom] = useState(false);
 
-  // Quick join / watch directly from room page
+  // Quick join / watch directly from room page & seat switching
   const [quickJoinName, setQuickJoinName] = useState('');
   const [quickJoinPassword, setQuickJoinPassword] = useState('');
   const [isQuickJoining, setIsQuickJoining] = useState<'play' | 'watch' | null>(null);
+  const [isSwitchingSeat, setIsSwitchingSeat] = useState(false);
 
   const [feedback, setFeedback] = useState<{
     readonly kind: 'success' | 'error';
@@ -304,29 +306,24 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
 
   const handleQuickJoin = async (asSpectator: boolean, roomCode: string) => {
     setFeedback(null);
-    const trimmedName = quickJoinName.trim() || viewer?.displayName || '';
-    if (!viewer && !trimmedName) {
-      setFeedback({
-        kind: 'error',
-        message: 'Bạn hãy nhập biệt danh ở ô bên dưới trước khi vào phòng nhé!',
-      });
-      return;
-    }
+    const trimmedName = quickJoinName.trim() || viewer?.displayName || undefined;
 
     setIsQuickJoining(asSpectator ? 'watch' : 'play');
     try {
-      await joinRoom({
+      const joined = await joinRoom({
         roomCode,
-        displayName: trimmedName || undefined,
+        displayName: trimmedName,
         password: quickJoinPassword || undefined,
         asSpectator,
       });
       await syncFromServer();
       setFeedback({
         kind: 'success',
-        message: asSpectator
-          ? 'Bạn đã vào chế độ Khán giả — đang kết nối bàn đấu trực tiếp!'
-          : 'Bạn đã tham gia phòng thi đấu!',
+        message: joined.autoSeatedAsSpectator
+          ? 'Bàn đang đấu hoặc đã đủ ghế — bạn đang ngồi xem trực tiếp, hết ván có thể vào ghế chơi ngay!'
+          : asSpectator
+            ? 'Bạn đang ngồi xem trực tiếp bàn đấu!'
+            : 'Bạn đã ngồi vào ghế thi đấu!',
       });
     } catch (err) {
       setFeedback({
@@ -335,6 +332,29 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
       });
     } finally {
       setIsQuickJoining(null);
+    }
+  };
+
+  const handleSwitchSeat = async (seat: 'player' | 'spectator') => {
+    setFeedback(null);
+    setIsSwitchingSeat(true);
+    try {
+      await switchRoomSeat(roomId, seat);
+      await syncFromServer();
+      setFeedback({
+        kind: 'success',
+        message:
+          seat === 'player'
+            ? 'Bạn đã ngồi vào ghế thi đấu! Sẵn sàng chiến ván tiếp theo.'
+            : 'Bạn đã chuyển ra ngồi xem, nhường ghế cho bạn khác vào chơi.',
+      });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        message: err instanceof ApiClientError ? err.message : 'Chưa đổi được ghế lúc này.',
+      });
+    } finally {
+      setIsSwitchingSeat(false);
     }
   };
 
@@ -509,20 +529,18 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
   const { room, members, onlinePlayerIds } = snapshot;
   const onlineSet = new Set(onlinePlayerIds);
   const viewerRole = room.viewerRole;
-  const isOwner = viewerRole === 'owner';
+  const isOwner = Boolean(viewer && room.ownerPlayerId === viewer.id) || viewerRole === 'owner';
   const isRoomOpen =
     room.status === 'waiting' || room.status === 'draft' || room.status === 'running';
-  const canLeave = viewerRole !== null && viewerRole !== 'owner' && isRoomOpen;
+  const canLeave = viewerRole !== null && !isOwner && isRoomOpen;
 
   const selfMember = viewer ? (members.find((m) => m.playerId === viewer.id) ?? null) : null;
   const canToggleReady =
-    selfMember !== null &&
-    selfMember.role !== 'spectator' &&
-    selfMember.role !== 'owner' &&
-    room.status === 'waiting';
+    selfMember !== null && selfMember.role !== 'spectator' && !isOwner && room.status === 'waiting';
   const readyCount = members.filter((m) => m.role !== 'spectator' && m.isReady).length;
   const spectatorCount = members.filter((m) => m.role === 'spectator').length;
-  const canJoinAsPlayer = room.status === 'waiting' && room.activePlayers < room.maxPlayers;
+  const openSeats = Math.max(0, room.maxPlayers - room.activePlayers);
+  const canJoinAsPlayer = room.status === 'waiting' && openSeats > 0;
 
   return (
     <div className="space-y-6">
@@ -703,6 +721,44 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {selfMember &&
+              selfMember.role === 'spectator' &&
+              room.status === 'waiting' &&
+              openSeats > 0 && (
+                <button
+                  type="button"
+                  disabled={isSwitchingSeat}
+                  onClick={() => void handleSwitchSeat('player')}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-extrabold text-slate-950 shadow-sm transition hover:bg-emerald-400 disabled:opacity-50"
+                >
+                  {isSwitchingSeat ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Gamepad2 className="h-3.5 w-3.5" />
+                  )}
+                  Ngồi vào ghế chơi (còn {openSeats} chỗ!)
+                </button>
+              )}
+
+            {selfMember &&
+              selfMember.role !== 'spectator' &&
+              room.status === 'waiting' &&
+              room.allowSpectators && (
+                <button
+                  type="button"
+                  disabled={isSwitchingSeat}
+                  onClick={() => void handleSwitchSeat('spectator')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-500/15 px-3 py-2 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25 disabled:opacity-50"
+                >
+                  {isSwitchingSeat ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5" />
+                  )}
+                  Nhường ghế (Ra ngồi xem)
+                </button>
+              )}
+
             {canToggleReady && selfMember && (
               <button
                 type="button"
@@ -803,6 +859,32 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
         )}
       </section>
 
+      {/* Thông báo thân thiện khi đang ngồi xem chờ ván tiếp theo */}
+      {selfMember?.role === 'spectator' && room.playMode === 'head_to_head' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-500/35 bg-indigo-500/10 px-5 py-3.5 text-xs text-indigo-100">
+          <div className="flex items-center gap-2.5">
+            <Eye className="h-4 w-4 shrink-0 text-indigo-300" />
+            <span>
+              {room.status === 'running'
+                ? 'Bàn đang đấu dở — bạn đang ngồi xem trực tiếp! Xem xong ván này là bấm vào ghế chơi được ngay.'
+                : openSeats > 0
+                  ? `Đang còn ${openSeats} ghế trống trên bàn — bấm "Ngồi vào ghế chơi" nếu bạn muốn tham gia ván tiếp theo!`
+                  : 'Ghế trên bàn hiện đã đủ người — bạn đang ngồi xem trực tiếp, khi có bạn nhường ghế sẽ vào chơi ngay!'}
+            </span>
+          </div>
+          {room.status === 'waiting' && openSeats > 0 && (
+            <button
+              type="button"
+              disabled={isSwitchingSeat}
+              onClick={() => void handleSwitchSeat('player')}
+              className="rounded-xl bg-emerald-500 px-3.5 py-1.5 text-xs font-extrabold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+            >
+              Vào ghế chơi ngay
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Khung vào nhanh cho người mới mở link phòng (Vào thi đấu hoặc Vào xem trực tiếp) */}
       {viewerRole === null && isRoomOpen && (canJoinAsPlayer || room.allowSpectators) && (
         <section className="rounded-2xl border border-indigo-400/40 bg-indigo-500/10 p-5">
@@ -810,15 +892,15 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
             <div className="space-y-2 min-w-[240px] flex-1">
               <h2 className="text-sm font-extrabold text-white">
                 {canJoinAsPlayer
-                  ? 'Bạn muốn vào bàn thi đấu hay chỉ đứng ngoài xem cổ vũ?'
-                  : 'Bàn đấu đã đủ người hoặc đang diễn ra — Vào xem trực tiếp ngay!'}
+                  ? 'Vào bàn chơi ngay (không cần đăng ký tài khoản!)'
+                  : 'Bàn đấu đang diễn ra hoặc đã đủ ghế — Vào ngồi xem chờ ván sau!'}
               </h2>
               <div className="flex flex-wrap gap-2.5 pt-1">
                 {!viewer && (
                   <input
                     type="text"
                     maxLength={32}
-                    placeholder="Nhập biệt danh của bạn (VD: Tuấn)"
+                    placeholder="Tên của bạn (để trống tự lấy User ngẫu nhiên)"
                     value={quickJoinName}
                     onChange={(e) => setQuickJoinName(e.target.value)}
                     className="min-w-[210px] flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs text-white outline-none focus:border-indigo-400"

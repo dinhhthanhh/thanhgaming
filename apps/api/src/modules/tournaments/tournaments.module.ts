@@ -98,6 +98,18 @@ export class TournamentsController {
     return { data: finalized, meta: { requestId } };
   }
 
+  @Post('rooms/:roomId/rematch')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(RequireAuthGuard)
+  async rematchRoom(
+    @Param('roomId') roomId: string,
+    @CurrentActor() actor: AuthenticatedActor,
+    @Req() req: RequestWithContext,
+  ) {
+    const result = await this.tournamentsService.resetRoomForRematch(roomId, actor);
+    return { data: result, meta: { requestId: getOrCreateRequestId(req) } };
+  }
+
   @Get('stages/:stageId/matches')
   async listMatches(
     @Param('stageId') stageId: string,

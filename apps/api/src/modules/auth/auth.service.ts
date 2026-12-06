@@ -1,8 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import type {
   PlatformRole,
+  PlayHistoryItem,
   PlayerIdentity,
   RegisterAccountRequest,
   UpdateProfileRequest,
@@ -18,6 +19,10 @@ import { RateLimiterService } from '../../common/security/rate-limiter.service.j
 import { API_ENV_CONFIG, type ApiEnvConfig } from '../../config/env.config.js';
 import { PrismaService } from '../../database/prisma.module.js';
 import { GUEST_COOKIE_NAME, TokenService } from './token.service.js';
+
+export function generateRandomUserName(): string {
+  return `User${randomInt(1000, 10_000)}`;
+}
 
 function extractBearerToken(authorizationHeader: string | undefined): string | undefined {
   if (!authorizationHeader) {
@@ -321,6 +326,32 @@ export class AuthService {
       }
     }
     this.tokenService.clearGuestCookie(res, req);
+  }
+
+  async getMyPlayHistory(actor: AuthenticatedActor): Promise<PlayHistoryItem[]> {
+    // Guests do not persist play history in DB
+    if (actor.player.isGuest || !actor.authUserId) {
+      return [];
+    }
+
+    const rows = await this.prismaService.db.playerPlayHistory.findMany({
+      where: { playerId: actor.player.id },
+      orderBy: [{ playedAt: 'desc' }, { id: 'desc' }],
+      take: 10,
+    });
+
+    return rows.map((row) => ({
+      id: row.id,
+      gameKey: row.gameKey,
+      gameName: row.gameName,
+      playMode: row.playMode,
+      roomName: row.roomName,
+      outcomeLabel: row.outcomeLabel,
+      isWin: row.isWin,
+      scoreValue: row.scoreValue !== null ? Number(row.scoreValue) : null,
+      opponentSummary: row.opponentSummary,
+      playedAt: row.playedAt.toISOString(),
+    }));
   }
 
   async issueSocketToken(actor: AuthenticatedActor): Promise<string> {

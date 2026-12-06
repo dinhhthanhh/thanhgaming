@@ -61,8 +61,23 @@ interface MemoryRoom {
   maxPlayers: number;
   allowGuests: boolean;
   allowSpectators: boolean;
+  expiresAt?: Date | null;
   createdAt: Date;
   closedAt: Date | null;
+}
+
+interface MemoryPlayHistory {
+  id: string;
+  playerId: string;
+  gameKey: string;
+  gameName: string;
+  playMode: PlayMode;
+  roomName: string;
+  outcomeLabel: string;
+  isWin: boolean;
+  scoreValue: Prisma.Decimal | null;
+  opponentSummary: string | null;
+  playedAt: Date;
 }
 
 interface MemoryRoomMember {
@@ -233,6 +248,7 @@ export class InMemoryPrismaStore {
   readonly actionEvents = new Map<string, MemoryActionEvent>();
   readonly attempts = new Map<string, MemoryGameAttempt>();
   readonly stageResults = new Map<string, MemoryStageResult>();
+  readonly playHistories = new Map<string, MemoryPlayHistory>();
   readonly auditLogs: MemoryAuditLog[] = [];
   readonly adminRoles = new Map<string, PlatformRole[]>();
 
@@ -281,6 +297,7 @@ export class InMemoryPrismaStore {
     const sessions = Array.from(this.sessions.values()).filter((sess) => sess.matchId === m.id);
     const stage = this.stages.get(m.stageId)!;
     const tournament = this.tournaments.get(stage.tournamentId)!;
+    const room = this.rooms.get(tournament.roomId)!;
     const gameVersion = this.gameVersions.find((gv) => gv.id === stage.gameVersionId)!;
 
     return {
@@ -289,7 +306,10 @@ export class InMemoryPrismaStore {
       sessions,
       stage: {
         ...stage,
-        tournament,
+        tournament: {
+          ...tournament,
+          room,
+        },
         gameVersion,
       },
     };
@@ -370,6 +390,18 @@ export class InMemoryPrismaStore {
           }
           return { count: 0 };
         },
+        findMany: async ({
+          where,
+        }: {
+          where?: { id?: { in: string[] }; authUserId?: { not: null } };
+        }) => {
+          return Array.from(this.players.values()).filter((p) => {
+            if (where?.id?.in && !where.id.in.includes(p.id)) return false;
+            if (where?.authUserId && p.authUserId === null) return false;
+            return true;
+          });
+        },
+        deleteMany: async () => ({ count: 0 }),
       },
       gameVersion: {
         findMany: async ({
@@ -441,14 +473,19 @@ export class InMemoryPrismaStore {
           data,
         }: {
           where: { id: string };
-          data: { status?: RoomStatus; closedAt?: Date };
+          data: { status?: RoomStatus; closedAt?: Date; expiresAt?: Date };
         }) => {
           const r = this.rooms.get(where.id);
           if (!r) throw new Error('Room not found');
           if (data.status !== undefined) r.status = data.status;
           if (data.closedAt !== undefined) r.closedAt = data.closedAt;
+          if (data.expiresAt !== undefined) r.expiresAt = data.expiresAt;
           return r;
         },
+        delete: async ({ where }: { where: { id: string } }) => {
+          this.rooms.delete(where.id);
+        },
+        deleteMany: async () => ({ count: 0 }),
       },
       roomMember: {
         create: async ({
@@ -715,6 +752,14 @@ export class InMemoryPrismaStore {
         delete: async ({ where }: { where: { id: string } }) => {
           this.stages.delete(where.id);
         },
+        deleteMany: async ({ where }: { where: { tournamentId: string } }) => {
+          for (const [id, st] of this.stages.entries()) {
+            if (st.tournamentId === where.tournamentId) {
+              this.stages.delete(id);
+            }
+          }
+          return { count: 1 };
+        },
       },
       tournamentParticipant: {
         upsert: async ({
@@ -753,6 +798,14 @@ export class InMemoryPrismaStore {
           const tp = this.tournamentParticipants.get(where.id)!;
           Object.assign(tp, data);
           return tp;
+        },
+        deleteMany: async ({ where }: { where: { tournamentId: string } }) => {
+          for (const [id, tp] of this.tournamentParticipants.entries()) {
+            if (tp.tournamentId === where.tournamentId) {
+              this.tournamentParticipants.delete(id);
+            }
+          }
+          return { count: 1 };
         },
       },
       stageParticipant: {
@@ -872,6 +925,14 @@ export class InMemoryPrismaStore {
           Object.assign(sp, data);
           return sp;
         },
+        deleteMany: async ({ where }: { where: { stageId: { in: string[] } } }) => {
+          for (const [id, sp] of this.stageParticipants.entries()) {
+            if (where.stageId.in.includes(sp.stageId)) {
+              this.stageParticipants.delete(id);
+            }
+          }
+          return { count: 1 };
+        },
       },
       match: {
         create: async ({
@@ -930,6 +991,17 @@ export class InMemoryPrismaStore {
           return Array.from(this.matches.values()).filter(
             (m) => m.stageId === where.stageId && m.status === where.status,
           ).length;
+        },
+        deleteMany: async ({ where }: { where: { stageId: { in: string[] } } }) => {
+          for (const [id, m] of this.matches.entries()) {
+            if (where.stageId.in.includes(m.stageId)) {
+              this.matches.delete(id);
+              for (const [msId, ms] of this.matchSides.entries()) {
+                if (ms.matchId === id) this.matchSides.delete(msId);
+              }
+            }
+          }
+          return { count: 1 };
         },
       },
       matchSide: {
@@ -1029,6 +1101,20 @@ export class InMemoryPrismaStore {
           Object.assign(sess, data);
           return sess;
         },
+        deleteMany: async ({ where }: { where: { stageId: { in: string[] } } }) => {
+          for (const [id, sess] of this.sessions.entries()) {
+            if (where.stageId.in.includes(sess.stageId)) {
+              this.sessions.delete(id);
+              for (const [attId, att] of this.attempts.entries()) {
+                if (att.sessionId === id) this.attempts.delete(attId);
+              }
+              for (const [evtId, evt] of this.actionEvents.entries()) {
+                if (evt.sessionId === id) this.actionEvents.delete(evtId);
+              }
+            }
+          }
+          return { count: 1 };
+        },
       },
       gameActionEvent: {
         findUnique: async ({
@@ -1048,6 +1134,14 @@ export class InMemoryPrismaStore {
           const evt: MemoryActionEvent = { id: randomUUID(), ...data };
           this.actionEvents.set(evt.id, evt);
           return evt;
+        },
+        deleteMany: async ({ where }: { where: { sessionId: string } }) => {
+          for (const [id, evt] of this.actionEvents.entries()) {
+            if (evt.sessionId === where.sessionId) {
+              this.actionEvents.delete(id);
+            }
+          }
+          return { count: 1 };
         },
       },
       gameAttempt: {
@@ -1179,6 +1273,69 @@ export class InMemoryPrismaStore {
           };
           this.stageResults.set(sr.id, sr);
           return sr;
+        },
+        deleteMany: async ({ where }: { where: { stageId: { in: string[] } } }) => {
+          for (const [id, sr] of this.stageResults.entries()) {
+            if (where.stageId.in.includes(sr.stageId)) {
+              this.stageResults.delete(id);
+            }
+          }
+          return { count: 1 };
+        },
+      },
+      playerPlayHistory: {
+        create: async ({
+          data,
+        }: {
+          data: {
+            playerId: string;
+            gameKey: string;
+            gameName: string;
+            playMode: PlayMode;
+            roomName: string;
+            outcomeLabel: string;
+            isWin: boolean;
+            scoreValue: number | null;
+            opponentSummary: string | null;
+          };
+        }) => {
+          const row: MemoryPlayHistory = {
+            id: randomUUID(),
+            playerId: data.playerId,
+            gameKey: data.gameKey,
+            gameName: data.gameName,
+            playMode: data.playMode,
+            roomName: data.roomName,
+            outcomeLabel: data.outcomeLabel,
+            isWin: data.isWin,
+            scoreValue: data.scoreValue !== null ? new Prisma.Decimal(data.scoreValue) : null,
+            opponentSummary: data.opponentSummary,
+            playedAt: new Date(Date.now() + this.playHistories.size),
+          };
+          this.playHistories.set(row.id, row);
+          return row;
+        },
+        findMany: async ({
+          where,
+          skip,
+          take,
+        }: {
+          where: { playerId: string };
+          skip?: number;
+          take?: number;
+        }) => {
+          const sorted = Array.from(this.playHistories.values())
+            .filter((r) => r.playerId === where.playerId)
+            .sort((a, b) => b.playedAt.getTime() - a.playedAt.getTime());
+          const afterSkip = skip !== undefined ? sorted.slice(skip) : sorted;
+          return take !== undefined ? afterSkip.slice(0, take) : afterSkip;
+        },
+        deleteMany: async ({ where }: { where: { id: { in: string[] } } }) => {
+          let count = 0;
+          for (const id of where.id.in) {
+            if (this.playHistories.delete(id)) count += 1;
+          }
+          return { count };
         },
       },
       auditLog: {

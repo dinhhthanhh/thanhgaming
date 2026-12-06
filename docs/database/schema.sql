@@ -445,6 +445,21 @@ CREATE TABLE IF NOT EXISTS outbox_events (
 );
 CREATE INDEX IF NOT EXISTS outbox_events_pending_idx ON outbox_events(occurred_at) WHERE published_at IS NULL;
 
+CREATE TABLE IF NOT EXISTS player_play_histories (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  player_id UUID NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  game_key VARCHAR(80) NOT NULL,
+  game_name VARCHAR(120) NOT NULL,
+  play_mode play_mode NOT NULL,
+  room_name VARCHAR(120) NOT NULL,
+  outcome_label VARCHAR(60) NOT NULL,
+  is_win BOOLEAN NOT NULL DEFAULT false,
+  score_value NUMERIC(14, 3),
+  opponent_summary VARCHAR(160),
+  played_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS player_play_histories_player_recent_idx ON player_play_histories(player_id, played_at DESC);
+
 -- Recommended RLS posture:
 -- 1) Enable RLS on tables exposed through Supabase Data API.
 -- 2) Revoke broad anon/authenticated privileges and add explicit policies only if browser access is needed.
@@ -463,7 +478,7 @@ BEGIN
   FOREACH tbl IN ARRAY ARRAY[
     'players','admin_roles','games','game_versions','rooms','room_members','tournaments',
     'tournament_stages','tournament_participants','stage_participants','teams','team_members',
-    'matches','match_sides','game_sessions','game_attempts','stage_results','audit_logs','outbox_events'
+    'matches','match_sides','game_sessions','game_attempts','stage_results','audit_logs','outbox_events','player_play_histories'
   ] LOOP
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', tbl);
     EXECUTE format('REVOKE ALL ON TABLE public.%I FROM anon, authenticated', tbl);

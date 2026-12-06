@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { createApiSuccessEnvelopeSchema } from '../common/api-envelope.js';
-import { PlatformRoleSchema } from '../common/enums.js';
+import { PlatformRoleSchema, PlayModeSchema } from '../common/enums.js';
 
 export function hasForbiddenTextChars(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -108,3 +108,22 @@ export const RegisterAccountResponseSchema = createApiSuccessEnvelopeSchema(
   }),
 );
 export type RegisterAccountResponse = z.infer<typeof RegisterAccountResponseSchema>;
+
+export const PlayHistoryItemSchema = z.object({
+  id: z.string().uuid(),
+  gameKey: z.string(),
+  gameName: z.string(),
+  playMode: PlayModeSchema,
+  roomName: z.string(),
+  outcomeLabel: z.string(),
+  isWin: z.boolean(),
+  scoreValue: z.number().nullable(),
+  opponentSummary: z.string().nullable(),
+  playedAt: z.string().datetime(),
+});
+export type PlayHistoryItem = z.infer<typeof PlayHistoryItemSchema>;
+
+export const PlayHistoryListResponseSchema = createApiSuccessEnvelopeSchema(
+  z.array(PlayHistoryItemSchema),
+);
+export type PlayHistoryListResponse = z.infer<typeof PlayHistoryListResponseSchema>;

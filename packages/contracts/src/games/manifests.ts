@@ -6,7 +6,7 @@ import type {
 } from '../common/enums.js';
 
 export interface BuiltinGameManifest {
-  readonly gameKey: 'caro' | 'sliding-puzzle' | 'pikachu-matching' | 'flappy-bird';
+  readonly gameKey: 'caro' | 'co-ca-ngua' | 'sliding-puzzle' | 'pikachu-matching' | 'flappy-bird';
   readonly version: string;
   readonly name: string;
   readonly description: string;
@@ -35,14 +35,33 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
     supportedPlayModes: ['head_to_head'],
     supportedFormats: ['one_vs_one'],
     minPlayers: 2,
-    maxPlayers: 64,
+    maxPlayers: 2,
     executionModel: 'server_authoritative_turn_based',
     validationStrategy: 'server_authoritative',
     requiresRealtimeSync: true,
-    defaultDurationSeconds: 300,
+    defaultDurationSeconds: 600,
     defaultMaxAttempts: 1,
     configSchema: { boardSize: 'number (9..19)', winLength: 'number (4..5)' },
     defaultConfig: { boardSize: 15, winLength: 5 },
+  },
+  {
+    gameKey: 'co-ca-ngua',
+    version: '1.0.0',
+    name: 'Cờ Cá Ngựa',
+    description:
+      'Đua ngựa 2 đến 4 người! Tung xúc xắc 1 hoặc 6 để xuất chuồng, đá ngựa đối phương và đưa đủ 2 ngựa về đích trước!',
+    category: 'board',
+    supportedPlayModes: ['head_to_head'],
+    supportedFormats: ['free_for_all'],
+    minPlayers: 2,
+    maxPlayers: 4,
+    executionModel: 'server_authoritative_turn_based',
+    validationStrategy: 'server_authoritative',
+    requiresRealtimeSync: true,
+    defaultDurationSeconds: 900,
+    defaultMaxAttempts: 1,
+    configSchema: { horsesPerPlayer: 'number (1..4)' },
+    defaultConfig: { horsesPerPlayer: 2 },
   },
   {
     gameKey: 'sliding-puzzle',

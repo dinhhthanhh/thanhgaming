@@ -46,11 +46,6 @@ export function JoinRoomForm() {
     event.preventDefault();
     setErrorMessage(null);
 
-    if (!viewer && displayName.trim().length === 0) {
-      setErrorMessage('Bạn hãy đặt biệt danh trước khi vào phòng nhé.');
-      return;
-    }
-
     const parsed = JoinRoomRequestSchema.safeParse({
       roomCode,
       password,
@@ -59,14 +54,15 @@ export function JoinRoomForm() {
     });
 
     if (!parsed.success) {
-      setErrorMessage(parsed.error.issues[0]?.message ?? 'Thông tin vào phòng chưa đúng.');
+      setErrorMessage(parsed.error.issues[0]?.message ?? 'Mã phòng chưa đúng định dạng.');
       return;
     }
 
     setIsSubmitting(true);
     try {
       const joined = await joinRoom(parsed.data);
-      router.push(`/rooms/${joined.room.id}`);
+      const suffix = joined.autoSeatedAsSpectator ? '?queued=1' : '';
+      router.push(`/rooms/${joined.room.id}${suffix}`);
     } catch (err) {
       if (err instanceof ApiClientError) {
         setErrorMessage(err.message);
@@ -84,11 +80,11 @@ export function JoinRoomForm() {
           <div className="flex items-center gap-2">
             <UserCheck className="h-4 w-4 shrink-0 text-indigo-300" />
             <span>
-              Đang dùng biệt danh <strong>{viewer.displayName}</strong>
+              Đang dùng tên <strong>{viewer.displayName}</strong>
             </span>
           </div>
           <Link href="/auth" className="font-semibold underline hover:text-white">
-            Đổi tài khoản
+            Đổi tên / Tài khoản
           </Link>
         </div>
       )}
@@ -107,9 +103,8 @@ export function JoinRoomForm() {
         onSubmit={(e) => void handleSubmit(e)}
         className="space-y-5 rounded-2xl border border-slate-800 bg-slate-900/70 p-6"
       >
-        {/* Chọn chế độ: Vào thi đấu vs Vào xem trực tiếp */}
         <div>
-          <span className="block text-xs font-medium text-slate-300">Bạn muốn vào phòng để:</span>
+          <span className="block text-xs font-medium text-slate-300">Chế độ tham gia:</span>
           <div className="mt-2 grid gap-3 sm:grid-cols-2">
             <button
               type="button"
@@ -126,9 +121,9 @@ export function JoinRoomForm() {
                 }`}
               />
               <div>
-                <p className="text-sm font-extrabold">Vào thi đấu</p>
+                <p className="text-sm font-extrabold">Vào chơi (Ngồi ghế đấu)</p>
                 <p className="mt-0.5 text-xs text-slate-300">
-                  Trực tiếp tham gia đánh cờ / đua điểm trong phòng.
+                  Còn ghế trống sẽ ngồi chơi ngay; nếu bàn đang đấu sẽ tự ngồi xem chờ ván sau!
                 </p>
               </div>
             </button>
@@ -148,9 +143,10 @@ export function JoinRoomForm() {
                 }`}
               />
               <div>
-                <p className="text-sm font-extrabold">Vào xem cổ vũ (Khán giả)</p>
+                <p className="text-sm font-extrabold">Chỉ ngồi xem cổ vũ</p>
                 <p className="mt-0.5 text-xs text-slate-300">
-                  Xem trực tiếp từng nước đi kể cả khi phòng đã đủ người hoặc đang đấu.
+                  Theo dõi trực tiếp bàn cờ, xúc xắc &amp; bảng điểm (lúc nào muốn chơi bấm đổi ghế
+                  được luôn).
                 </p>
               </div>
             </button>
@@ -179,14 +175,13 @@ export function JoinRoomForm() {
 
         <div>
           <label htmlFor="join-display-name" className="block text-xs font-medium text-slate-300">
-            Biệt danh của bạn {!viewer ? '*' : ''}
+            Tên của bạn (tùy chọn)
           </label>
           <input
             id="join-display-name"
             type="text"
-            required={!viewer}
             maxLength={32}
-            placeholder={asSpectator ? 'VD: Tuấn Khán Giả' : 'VD: Minh Tia Chớp'}
+            placeholder="Để trống sẽ tự đặt User + số ngẫu nhiên"
             value={displayName}
             onChange={(e) => setDisplayName(e.target.value)}
             className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-indigo-400"
@@ -202,7 +197,7 @@ export function JoinRoomForm() {
             type="password"
             maxLength={128}
             autoComplete="off"
-            placeholder="Chỉ nhập khi Chủ phòng có đặt mật khẩu"
+            placeholder="Chỉ nhập khi Chủ phòng có khóa mật khẩu"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-indigo-400"
@@ -223,7 +218,7 @@ export function JoinRoomForm() {
           ) : (
             <>
               {asSpectator ? <Eye className="h-4 w-4" /> : <Gamepad2 className="h-4 w-4" />}
-              <span>{asSpectator ? 'Vào xem trực tiếp ngay' : 'Vào phòng thi đấu'}</span>
+              <span>{asSpectator ? 'Vào ngồi xem ngay' : 'Vào phòng ngay'}</span>
               <ArrowRight className="h-4 w-4" />
             </>
           )}

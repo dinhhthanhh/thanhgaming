@@ -208,6 +208,7 @@ model Player {
   tournamentParticipations TournamentParticipant[] @relation("PlayerTournamentParticipations")
   adjudicatedResults       StageResult[]           @relation("StageResultAdjudicator")
   auditLogs                AuditLog[]              @relation("AuditLogActor")
+  playHistories            PlayerPlayHistory[]     @relation("PlayerPlayHistories")
 
   @@map("players")
 }
@@ -499,8 +500,8 @@ model MatchSide {
   isWinner           Boolean  @default(false) @map("is_winner")
 
   match            Match             @relation(fields: [matchId], references: [id], onDelete: Cascade)
-  stageParticipant StageParticipant? @relation(fields: [stageParticipantId], references: [id], onDelete: Restrict)
-  team             Team?             @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  stageParticipant StageParticipant? @relation(fields: [stageParticipantId], references: [id], onDelete: Cascade)
+  team             Team?             @relation(fields: [teamId], references: [id], onDelete: Cascade)
 
   @@unique([matchId, sideNo])
   @@index([stageParticipantId], map: "match_sides_participant_idx")
@@ -558,7 +559,7 @@ model GameActionEvent {
   createdAt               DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   session               GameSession      @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-  actorStageParticipant StageParticipant @relation(fields: [actorStageParticipantId], references: [id], onDelete: Restrict)
+  actorStageParticipant StageParticipant @relation(fields: [actorStageParticipantId], references: [id], onDelete: Cascade)
 
   @@unique([sessionId, sequenceNumber])
   @@unique([sessionId, idempotencyKey])
@@ -655,4 +656,23 @@ model OutboxEvent {
 
   @@index([publishedAt, occurredAt], map: "outbox_events_pending_idx")
   @@map("outbox_events")
+}
+
+model PlayerPlayHistory {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  playerId        String   @map("player_id") @db.Uuid
+  gameKey         String   @map("game_key") @db.VarChar(80)
+  gameName        String   @map("game_name") @db.VarChar(120)
+  playMode        PlayMode @map("play_mode")
+  roomName        String   @map("room_name") @db.VarChar(120)
+  outcomeLabel    String   @map("outcome_label") @db.VarChar(60)
+  isWin           Boolean  @default(false) @map("is_win")
+  scoreValue      Decimal? @map("score_value") @db.Decimal(14, 3)
+  opponentSummary String?  @map("opponent_summary") @db.VarChar(160)
+  playedAt        DateTime @default(now()) @map("played_at") @db.Timestamptz(6)
+
+  player Player @relation("PlayerPlayHistories", fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@index([playerId, playedAt(sort: Desc)], map: "player_play_histories_player_recent_idx")
+  @@map("player_play_histories")
 }

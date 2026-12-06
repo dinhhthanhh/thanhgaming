@@ -14,6 +14,8 @@ import {
   MatchActionResponseSchema,
   type MatchView,
   MeResponseSchema,
+  type PlayHistoryItem,
+  PlayHistoryListResponseSchema,
   type PlayMode,
   type PlayerAttemptView,
   type PlayerIdentity,
@@ -191,6 +193,17 @@ export async function fetchMe(signal?: AbortSignal): Promise<PlayerIdentity | nu
   }
 }
 
+export async function fetchMyPlayHistory(
+  signal?: AbortSignal,
+): Promise<readonly PlayHistoryItem[]> {
+  try {
+    const envelope = await requestJson('/me/history', PlayHistoryListResponseSchema, { signal });
+    return envelope.data;
+  } catch {
+    return [];
+  }
+}
+
 export async function updateMyProfile(input: UpdateProfileRequest): Promise<PlayerIdentity> {
   const envelope = await requestJson('/me', MeResponseSchema, {
     method: 'PATCH',
@@ -278,12 +291,34 @@ export async function joinRoom(input: JoinRoomRequest): Promise<{
   readonly room: RoomSummary;
   readonly player: PlayerIdentity;
   readonly membership: RoomMemberPublic;
+  readonly autoSeatedAsSpectator: boolean;
 }> {
   const envelope = await requestJson('/rooms/join', JoinRoomResponseSchema, {
     method: 'POST',
     body: input,
   });
   return envelope.data;
+}
+
+export async function switchRoomSeat(
+  roomId: string,
+  seat: 'player' | 'spectator',
+): Promise<RoomMemberPublic> {
+  const envelope = await requestJson(
+    `/rooms/${encodeURIComponent(roomId)}/seat`,
+    RoomMemberMutationResponseSchema,
+    { method: 'POST', body: { seat } },
+  );
+  return envelope.data;
+}
+
+const RematchResponseSchema = createApiSuccessEnvelopeSchema(z.object({ reset: z.literal(true) }));
+
+export async function rematchRoom(roomId: string): Promise<void> {
+  await requestJson(`/rooms/${encodeURIComponent(roomId)}/rematch`, RematchResponseSchema, {
+    method: 'POST',
+    body: {},
+  });
 }
 
 export async function fetchRoom(roomId: string, signal?: AbortSignal): Promise<RoomSummary> {

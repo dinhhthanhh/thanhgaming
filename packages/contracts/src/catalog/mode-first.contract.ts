@@ -47,17 +47,23 @@ export const PLAY_MODE_CATALOG: readonly PlayModeDescriptor[] = [
   {
     playMode: 'head_to_head',
     labelVi: 'Đối kháng trực tiếp',
-    summaryVi: 'Ghép cặp đấu loại trực tiếp theo nhánh để tìm ra nhà vô địch cuối cùng.',
-    resultModelVi: 'Phân định thắng / thua theo từng ván đấu công bằng trên bàn chơi.',
+    summaryVi:
+      'Mở bàn đấu trực tiếp theo đúng số ghế của trò chơi (Caro 2 người, Cá Ngựa 2–4 người). Ai vào sau ngồi xem chờ hết ván vào chơi!',
+    resultModelVi: 'Phân định thắng / thua ngay trên bàn chơi; hết ván mở ván mới đổi ghế dễ dàng.',
     verificationSummaryVi:
-      'Hệ thống kiểm tra từng nước đi theo đúng lượt chơi để đảm bảo công bằng.',
+      'Hệ thống kiểm tra từng nước đi và xúc xắc theo đúng lượt chơi để đảm bảo công bằng.',
     engine: 'MatchEngine',
     expectedStageType: 'head_to_head_bracket',
-    typicalFormats: ['one_vs_one', 'two_vs_two', 'free_for_all', 'team_vs_team'],
+    typicalFormats: ['one_vs_one', 'free_for_all', 'two_vs_two', 'team_vs_team'],
     roadmapGames: [
       { gameKey: 'caro', displayName: 'Cờ Caro 5 Ô', formats: ['one_vs_one'], priority: 'P0' },
+      {
+        gameKey: 'co-ca-ngua',
+        displayName: 'Cờ Cá Ngựa',
+        formats: ['free_for_all'],
+        priority: 'P0',
+      },
       { gameKey: 'chess', displayName: 'Cờ Vua', formats: ['one_vs_one'], priority: 'P1' },
-      { gameKey: 'battleship', displayName: 'Bắn Thuyền', formats: ['one_vs_one'], priority: 'P1' },
       { gameKey: 'uno', displayName: 'UNO', formats: ['free_for_all'], priority: 'P2' },
     ],
   },

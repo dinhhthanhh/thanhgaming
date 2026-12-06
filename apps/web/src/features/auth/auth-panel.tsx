@@ -1,15 +1,21 @@
 'use client';
 
-import { DisplayNameSchema, type PlayerIdentity } from '@thanhgaming/contracts';
+import {
+  DisplayNameSchema,
+  type PlayHistoryItem,
+  type PlayerIdentity,
+} from '@thanhgaming/contracts';
 import {
   AlertCircle,
   ArrowRight,
   CheckCircle2,
   Globe,
+  History,
   Loader2,
   LogOut,
   Save,
   Sparkles,
+  Trophy,
   UserCheck,
 } from 'lucide-react';
 import Link from 'next/link';
@@ -18,6 +24,7 @@ import { type FormEvent, useEffect, useState } from 'react';
 import {
   ApiClientError,
   fetchMe,
+  fetchMyPlayHistory,
   registerHostAccount,
   revokeCurrentSession,
   updateMyProfile,
@@ -39,9 +46,11 @@ interface AuthPanelProps {
 async function fetchCurrentIdentityBundle(signal?: AbortSignal): Promise<{
   readonly me: PlayerIdentity | null;
   readonly email: string | null;
+  readonly history: readonly PlayHistoryItem[];
 }> {
   const [me, email] = await Promise.all([fetchMe(signal), getAccountUserEmail()]);
-  return { me, email };
+  const history = me && !me.isGuest ? await fetchMyPlayHistory(signal) : [];
+  return { me, email, history };
 }
 
 export function AuthPanel({ isSupabaseConfigured }: AuthPanelProps) {
@@ -52,6 +61,7 @@ export function AuthPanel({ isSupabaseConfigured }: AuthPanelProps) {
 
   const [identity, setIdentity] = useState<PlayerIdentity | null>(null);
   const [accountEmail, setAccountEmail] = useState<string | null>(null);
+  const [playHistory, setPlayHistory] = useState<readonly PlayHistoryItem[]>([]);
   const [isLoadingIdentity, setIsLoadingIdentity] = useState(true);
 
   const [authTab, setAuthTab] = useState<'signin' | 'signup'>('signup');
@@ -74,6 +84,7 @@ export function AuthPanel({ isSupabaseConfigured }: AuthPanelProps) {
     const bundle = await fetchCurrentIdentityBundle(signal);
     setIdentity(bundle.me);
     setAccountEmail(bundle.email);
+    setPlayHistory(bundle.history);
     if (bundle.me) {
       setProfileName(bundle.me.displayName);
     }
@@ -85,6 +96,7 @@ export function AuthPanel({ isSupabaseConfigured }: AuthPanelProps) {
       .then((bundle) => {
         setIdentity(bundle.me);
         setAccountEmail(bundle.email);
+        setPlayHistory(bundle.history);
         if (bundle.me) {
           setProfileName(bundle.me.displayName);
         }
@@ -111,6 +123,7 @@ export function AuthPanel({ isSupabaseConfigured }: AuthPanelProps) {
         .then((bundle) => {
           setIdentity(bundle.me);
           setAccountEmail(bundle.email);
+          setPlayHistory(bundle.history);
           if (bundle.me) {
             setProfileName(bundle.me.displayName);
           }
@@ -243,6 +256,7 @@ export function AuthPanel({ isSupabaseConfigured }: AuthPanelProps) {
       await Promise.all([signOutSupabase(), revokeCurrentSession().catch(() => undefined)]);
       setIdentity(null);
       setAccountEmail(null);
+      setPlayHistory([]);
       setProfileName('');
       setFeedback({ kind: 'success', message: 'Đã đăng xuất khỏi tài khoản.' });
     } finally {
@@ -307,8 +321,8 @@ export function AuthPanel({ isSupabaseConfigured }: AuthPanelProps) {
                 <p className="text-xs text-slate-400">Chế độ tài khoản</p>
                 <p className="mt-1 text-sm font-bold text-white">
                   {identity.isGuest
-                    ? 'Khách chơi nhanh'
-                    : 'Thành viên chính thức (mở được giải đấu)'}
+                    ? 'Khách chơi nhanh (không lưu lịch sử)'
+                    : 'Thành viên đã đăng nhập (lưu 10 lịch sử đấu gần nhất)'}
                 </p>
               </div>
               <div>
@@ -356,31 +370,96 @@ export function AuthPanel({ isSupabaseConfigured }: AuthPanelProps) {
             </form>
 
             {!identity.isGuest && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-4">
-                <div className="flex items-center gap-2 text-sm text-indigo-200">
-                  <Sparkles className="h-4 w-4 shrink-0 text-indigo-300" />
-                  Bạn đã sẵn sàng mở phòng và làm Chủ phòng điều khiển giải đấu!
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-4">
+                  <div className="flex items-center gap-2 text-sm text-indigo-200">
+                    <Sparkles className="h-4 w-4 shrink-0 text-indigo-300" />
+                    Tài khoản của bạn sẽ tự động lưu 10 ván đấu gần nhất!
+                  </div>
+                  <Link
+                    href={nextPath}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-extrabold text-slate-950 transition hover:bg-emerald-400"
+                  >
+                    {nextPath === '/rooms/new' ? 'Mở bàn chơi ngay' : 'Tiếp tục'}
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
                 </div>
-                <Link
-                  href={nextPath}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500 px-4 py-2 text-xs font-bold text-white transition hover:bg-indigo-400"
-                >
-                  {nextPath === '/rooms/new' ? 'Mở giải đấu ngay' : 'Tiếp tục'}
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
+
+                {/* Bảng 10 lịch sử chơi gần nhất */}
+                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="inline-flex items-center gap-2 text-sm font-bold text-white">
+                      <History className="h-4 w-4 text-amber-400" />
+                      10 lịch sử chơi gần nhất ({playHistory.length}/10)
+                    </h3>
+                    <span className="text-[11px] text-slate-400">
+                      Tự động xóa ván cũ hơn để gọn dữ liệu
+                    </span>
+                  </div>
+
+                  {playHistory.length === 0 ? (
+                    <p className="mt-3 text-xs text-slate-400">
+                      Bạn chưa có ván đấu nào được lưu. Mở bàn chơi một ván là sẽ hiện ngay tại đây!
+                    </p>
+                  ) : (
+                    <div className="mt-3 divide-y divide-slate-800/80">
+                      {playHistory.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-white">{item.gameName}</span>
+                              <span className="text-slate-400">· {item.roomName}</span>
+                            </div>
+                            {item.opponentSummary && (
+                              <p className="mt-0.5 text-[11px] text-slate-400">
+                                {item.opponentSummary}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2.5">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-bold ${
+                                item.isWin
+                                  ? 'bg-amber-500/20 text-amber-300'
+                                  : 'bg-slate-800 text-slate-300'
+                              }`}
+                            >
+                              {item.isWin && <Trophy className="h-3 w-3 text-amber-400" />}
+                              {item.outcomeLabel}
+                            </span>
+                            <span className="text-[11px] text-slate-500">
+                              {new Date(item.playedAt).toLocaleDateString('vi-VN')}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
         ) : (
           <p className="mt-3 text-sm text-slate-300">
-            Bạn chỉ muốn vào phòng bạn bè tạo sẵn?{' '}
+            Bạn muốn chơi ngay không cần lập tài khoản?{' '}
             <Link
-              href="/join"
+              href="/rooms/new"
               className="font-semibold text-emerald-300 underline hover:text-emerald-200"
             >
-              Bấm vào đây để nhập mã phòng chơi ngay
+              Mở phòng chơi ngay
             </Link>{' '}
-            mà không cần đăng ký tài khoản!
+            hoặc{' '}
+            <Link
+              href="/join"
+              className="font-semibold text-indigo-300 underline hover:text-indigo-200"
+            >
+              Nhập mã vào phòng bạn bè
+            </Link>{' '}
+            luôn nhé!
           </p>
         )}
       </section>
@@ -390,9 +469,10 @@ export function AuthPanel({ isSupabaseConfigured }: AuthPanelProps) {
         <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
             <div>
-              <h2 className="text-lg font-bold text-white">Đăng nhập dành cho Chủ phòng</h2>
+              <h2 className="text-lg font-bold text-white">Đăng nhập để lưu lịch sử chơi</h2>
               <p className="mt-0.5 text-xs text-slate-400">
-                Đăng nhập để tự mở phòng mới, lưu lịch sử thi đấu và quản lý người chơi.
+                Chỉ người đăng nhập mới lưu lại tối đa 10 ván chơi gần nhất (chơi nhanh không đăng
+                nhập sẽ tự dọn sạch sau khi nghỉ).
               </p>
             </div>
 

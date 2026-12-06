@@ -80,8 +80,11 @@ describe('M1 HTTP Integration — Identity, Mode-first Catalog & Room Lifecycle'
     ]);
 
     const h2hGames = await request(server).get('/api/v1/games?playMode=head_to_head').expect(200);
-    expect(h2hGames.body.data).toHaveLength(1);
-    expect(h2hGames.body.data[0].gameKey).toBe('caro');
+    expect(h2hGames.body.data).toHaveLength(2);
+    expect(h2hGames.body.data.map((g: { gameKey: string }) => g.gameKey)).toEqual([
+      'caro',
+      'co-ca-ngua',
+    ]);
 
     const scoreGames = await request(server).get('/api/v1/games?playMode=score_attack').expect(200);
     expect(scoreGames.body.data).toHaveLength(1);
@@ -91,11 +94,21 @@ describe('M1 HTTP Integration — Identity, Mode-first Catalog & Room Lifecycle'
   it('enforces Mode-first creation, Argon2id room password, HttpOnly Guest cookies, capacity limits, RBAC & audit logs', async () => {
     const server = app.getHttpServer();
 
-    const unauthCreate = await request(server)
+    // Unauthenticated quick room creation succeeds, assigns UserXXXX, and grants Owner via HttpOnly Guest cookie!
+    const quickGuestRoomRes = await request(server)
       .post('/api/v1/rooms')
-      .send({ playMode: 'elimination', name: 'Giải Thử Nghiệm' })
-      .expect(401);
-    expect(unauthCreate.body.error.code).toBe('AUTH_REQUIRED');
+      .send({ playMode: 'head_to_head', name: 'Bàn Cờ Caro Nhanh', maxPlayers: 2 })
+      .expect(201);
+    expect(quickGuestRoomRes.body.data.viewerRole).toBe('owner');
+    const quickHostCookie = extractSetCookieValue(quickGuestRoomRes.headers);
+    const quickHostMe = await request(server)
+      .get('/api/v1/me')
+      .set('Cookie', quickHostCookie)
+      .expect(200);
+    expect(quickHostMe.body.data.isGuest).toBe(true);
+    expect(quickHostMe.body.data.displayName).toMatch(/^User\d{4}$/);
+    // Guest rooms do not write persistent audit logs
+    expect(store.auditLogs).toHaveLength(0);
 
     const missingModeCreate = await request(server)
       .post('/api/v1/rooms')
@@ -150,12 +163,16 @@ describe('M1 HTTP Integration — Identity, Mode-first Catalog & Room Lifecycle'
     expect(guestMeRes.body.data.isGuest).toBe(true);
     expect(guestMeRes.body.data.displayName).toBe('Khách An');
 
-    const guestCreateRes = await request(server)
+    const guestHostRoomRes = await request(server)
       .post('/api/v1/rooms')
       .set('Cookie', guestCookie)
-      .send({ playMode: 'score_attack', name: 'Phòng Guest' })
-      .expect(403);
-    expect(guestCreateRes.body.error.code).toBe('ROLE_FORBIDDEN');
+      .send({
+        playMode: 'score_attack',
+        name: 'Phòng Guest Chủ Phòng',
+        hostDisplayName: 'An Chủ Bàn',
+      })
+      .expect(201);
+    expect(guestHostRoomRes.body.data.viewerRole).toBe('owner');
 
     const fullJoinRes = await request(server)
       .post('/api/v1/rooms/join')

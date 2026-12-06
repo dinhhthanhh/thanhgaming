@@ -16,6 +16,7 @@ import {
 } from '@nestjs/common';
 import {
   type MeResponse,
+  type PlayHistoryListResponse,
   RegisterAccountRequestSchema,
   type RegisterAccountResponse,
   type SessionRevokedResponse,
@@ -43,6 +44,19 @@ export class AuthController {
   getMe(@CurrentActor() actor: AuthenticatedActor, @Req() req: RequestWithContext): MeResponse {
     return {
       data: actor.player,
+      meta: { requestId: getOrCreateRequestId(req) },
+    };
+  }
+
+  @Get('me/history')
+  @UseGuards(RequireAuthGuard)
+  async getMyHistory(
+    @CurrentActor() actor: AuthenticatedActor,
+    @Req() req: RequestWithContext,
+  ): Promise<PlayHistoryListResponse> {
+    const history = await this.authService.getMyPlayHistory(actor);
+    return {
+      data: history,
       meta: { requestId: getOrCreateRequestId(req) },
     };
   }

@@ -291,4 +291,100 @@ describe('M3 & M4 — Game Modules & Authoritative Engines', () => {
     expect(ranked[0]?.qualified).toBe(true);
     expect(ranked[1]?.qualified).toBe(false);
   });
+
+  it('MatchEngine + Cờ Cá Ngựa (2-4 players): handles 3-player turn order, 6-bonus roll, horse kicking, and Home Goal victory', () => {
+    const engine = new MatchEngineService();
+    let state = engine.createInitialState('co-ca-ngua', { horsesPerPlayer: 1 }, 3);
+    let ver = 0;
+
+    // Side 1 rolls a 2 (cannot deploy from stable) -> auto passes turn to Side 2!
+    const r1 = engine.validateAndApplyAction({
+      gameKey: 'co-ca-ngua',
+      currentState: state,
+      currentStateVersion: ver,
+      expectedStateVersion: ver,
+      actorSideNo: 1,
+      action: { type: 'roll_dice' },
+      forcedDiceForTest: 2,
+    });
+    expect(r1.nextActiveSideNo).toBe(2);
+    state = r1.nextState;
+    ver = r1.nextStateVersion;
+
+    // Side 2 rolls a 6 -> deploys horse #0 to startOffset(7) AND gets bonus turn!
+    const r2 = engine.validateAndApplyAction({
+      gameKey: 'co-ca-ngua',
+      currentState: state,
+      currentStateVersion: ver,
+      expectedStateVersion: ver,
+      actorSideNo: 2,
+      action: { type: 'roll_dice' },
+      forcedDiceForTest: 6,
+    });
+    state = r2.nextState;
+    ver = r2.nextStateVersion;
+
+    const m2 = engine.validateAndApplyAction({
+      gameKey: 'co-ca-ngua',
+      currentState: state,
+      currentStateVersion: ver,
+      expectedStateVersion: ver,
+      actorSideNo: 2,
+      action: { type: 'move_token', tokenIndex: 0 },
+    });
+    expect(m2.nextActiveSideNo).toBe(2); // Bonus turn after rolling 6!
+    state = m2.nextState;
+    ver = m2.nextStateVersion;
+
+    // Advance Side 2 all the way into Home Goal (progress 28) -> wins!
+    const stepsToGoal = [6, 5, 5, 5, 5, 2]; // 0 + 6 + 5 + 5 + 5 + 5 + 2 = 28 (Home Goal!)
+    for (let i = 0; i < stepsToGoal.length; i += 1) {
+      const dice = stepsToGoal[i]!;
+      const active = (state as { activeSide: number }).activeSide;
+      if (active !== 2) {
+        // Other sides roll 2 in stable and auto-pass back around to Side 2
+        while ((state as { activeSide: number }).activeSide !== 2) {
+          const passTurn = engine.validateAndApplyAction({
+            gameKey: 'co-ca-ngua',
+            currentState: state,
+            currentStateVersion: ver,
+            expectedStateVersion: ver,
+            actorSideNo: (state as { activeSide: number }).activeSide,
+            action: { type: 'roll_dice' },
+            forcedDiceForTest: 2,
+          });
+          state = passTurn.nextState;
+          ver = passTurn.nextStateVersion;
+        }
+      }
+
+      const rollRes = engine.validateAndApplyAction({
+        gameKey: 'co-ca-ngua',
+        currentState: state,
+        currentStateVersion: ver,
+        expectedStateVersion: ver,
+        actorSideNo: 2,
+        action: { type: 'roll_dice' },
+        forcedDiceForTest: dice,
+      });
+      state = rollRes.nextState;
+      ver = rollRes.nextStateVersion;
+
+      const moveRes = engine.validateAndApplyAction({
+        gameKey: 'co-ca-ngua',
+        currentState: state,
+        currentStateVersion: ver,
+        expectedStateVersion: ver,
+        actorSideNo: 2,
+        action: { type: 'move_token', tokenIndex: 0 },
+      });
+      state = moveRes.nextState;
+      ver = moveRes.nextStateVersion;
+
+      if (i === stepsToGoal.length - 1) {
+        expect(moveRes.finished).toBe(true);
+        expect(moveRes.winnerSideNo).toBe(2);
+      }
+    }
+  });
 });

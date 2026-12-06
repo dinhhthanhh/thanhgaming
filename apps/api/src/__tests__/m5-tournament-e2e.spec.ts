@@ -3,9 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { HttpStatus, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import {
+  type PikachuStep,
   createPikachuBoard,
   createSlidingPuzzleBoard,
   findPikachuPath,
+  reshufflePikachuRemaining,
   slideTileIfValid,
 } from '@thanhgaming/contracts';
 import request from 'supertest';
@@ -43,16 +45,15 @@ function solveSliding3x3(initialTiles: readonly number[]): number[] {
   throw new Error('Unsolvable test puzzle');
 }
 
-function solvePikachuBoard(
-  seed: string,
-  config: Record<string, unknown>,
-): { type: 'pair'; r1: number; c1: number; r2: number; c2: number }[] {
+function solvePikachuBoard(seed: string, config: Record<string, unknown>): PikachuStep[] {
   const board = createPikachuBoard(seed, config);
-  const working = [...board.cells];
+  let working = [...board.cells];
   const total = board.rows * board.cols;
-  const steps: { type: 'pair'; r1: number; c1: number; r2: number; c2: number }[] = [];
+  const steps: PikachuStep[] = [];
+  let shuffles = 0;
 
-  for (let guard = 0; guard < total; guard += 1) {
+  for (let guard = 0; guard < total + 25; guard += 1) {
+    if (working.every((v) => v === 0)) break;
     let matched = false;
     for (let i = 0; i < total && !matched; i += 1) {
       if (working[i] === 0) continue;
@@ -68,7 +69,11 @@ function solvePikachuBoard(
         }
       }
     }
-    if (!matched) break;
+    if (!matched) {
+      shuffles += 1;
+      working = reshufflePikachuRemaining(working, seed, shuffles);
+      steps.push({ type: 'shuffle' });
+    }
   }
   return steps;
 }
@@ -460,19 +465,181 @@ describe('M5 End-to-End Tournament Orchestration — Multi-Stage Elimination & H
       .expect(200);
     expect(publicMatchesRes.body.data).toHaveLength(1);
 
-    // A 3rd person trying to join as Player while running gets ROOM_CLOSED,
-    // while joining as Spectator (asSpectator: true) succeeds even while running & 2/2 full!
-    const latePlayerRes = await request(server)
+    // A 3rd person joining a head_to_head room while running & 2/2 full is AUTOMATICALLY seated
+    // onto the Spectator bench (autoSeatedAsSpectator: true) without throwing an error!
+    const lateAutoBenchRes = await request(server)
       .post('/api/v1/rooms/join')
-      .send({ roomCode, displayName: 'Người Muộn', asSpectator: false })
-      .expect(409);
-    expect(latePlayerRes.body.error.code).toBe('ROOM_CLOSED');
-
-    const spectatorJoinRes = await request(server)
-      .post('/api/v1/rooms/join')
-      .send({ roomCode, displayName: 'Khán Giả Vui Vẻ', asSpectator: true })
+      .send({ roomCode }) // Even displayName is optional -> auto UserXXXX!
       .expect(200);
-    expect(spectatorJoinRes.body.data.membership.role).toBe('spectator');
-    expect(spectatorJoinRes.body.data.room.activePlayers).toBe(2);
+    expect(lateAutoBenchRes.body.data.autoSeatedAsSpectator).toBe(true);
+    expect(lateAutoBenchRes.body.data.membership.role).toBe('spectator');
+    expect(lateAutoBenchRes.body.data.player.displayName).toMatch(/^User\d{4}$/);
+    expect(lateAutoBenchRes.body.data.room.activePlayers).toBe(2);
+    const benchCookie = extractSetCookieValue(lateAutoBenchRes.headers);
+
+    // Host resets table for Rematch -> Player 2 yields seat -> Bench spectator jumps into Player seat!
+    const roomId: string = roomRes.body.data.id;
+    await request(server)
+      .post(`/api/v1/rooms/${roomId}/rematch`)
+      .set('Authorization', 'Bearer host-token')
+      .expect(200);
+
+    // Host yields seat to let UserXXXX sit down
+    await request(server)
+      .post(`/api/v1/rooms/${roomId}/seat`)
+      .set('Authorization', 'Bearer host-token')
+      .send({ seat: 'spectator' })
+      .expect(200);
+
+    const sitRes = await request(server)
+      .post(`/api/v1/rooms/${roomId}/seat`)
+      .set('Cookie', benchCookie)
+      .send({ seat: 'player' })
+      .expect(200);
+    expect(sitRes.body.data.role).toBe('player');
+  });
+
+  it('runs a 3-player Cờ Cá Ngựa room (maxPlayers=4) and caps logged-in play history strictly at 10 while saving 0 for Guests', async () => {
+    const server = app.getHttpServer();
+
+    // Create 3-player Cờ Cá Ngựa room (maxPlayers = 4, 3 players start without waiting for 4th!)
+    const ludoRoom = await request(server)
+      .post('/api/v1/rooms')
+      .set('Authorization', 'Bearer host-token')
+      .send({
+        playMode: 'head_to_head',
+        name: 'Bàn Cá Ngựa 3 Người',
+        visibility: 'public',
+        maxPlayers: 4,
+      })
+      .expect(201);
+
+    const ludoCode: string = ludoRoom.body.data.roomCode;
+    const ludoTid: string = ludoRoom.body.data.tournamentId;
+
+    const g2 = await request(server)
+      .post('/api/v1/rooms/join')
+      .send({ roomCode: ludoCode })
+      .expect(200);
+    const g2Cookie = extractSetCookieValue(g2.headers);
+    await request(server).post('/api/v1/rooms/join').send({ roomCode: ludoCode }).expect(200);
+
+    const ludoVersionId = store.gameVersions.find((g) => g.game.gameKey === 'co-ca-ngua')!.id;
+    const ludoStage = await request(server)
+      .post(`/api/v1/tournaments/${ludoTid}/stages`)
+      .set('Authorization', 'Bearer host-token')
+      .send({
+        name: 'Bàn Cờ Cá Ngựa',
+        gameVersionId: ludoVersionId,
+        participantFormat: 'free_for_all',
+      })
+      .expect(201);
+
+    await request(server)
+      .post(`/api/v1/stages/${ludoStage.body.data.id}/start`)
+      .set('Authorization', 'Bearer host-token')
+      .send({})
+      .expect(200);
+
+    const ludoMatches = await request(server)
+      .get(`/api/v1/stages/${ludoStage.body.data.id}/matches`)
+      .expect(200);
+    expect(ludoMatches.body.data).toHaveLength(1);
+    expect(ludoMatches.body.data[0].sides).toHaveLength(3);
+
+    // Guest history is ALWAYS empty (0 rows stored in DB)
+    const guestHistoryRes = await request(server)
+      .get('/api/v1/me/history')
+      .set('Cookie', g2Cookie)
+      .expect(200);
+    expect(guestHistoryRes.body.data).toEqual([]);
+
+    // Play 12 quick Caro matches on logged-in Host account and verify DB retains strictly 10!
+    const caroVersionId = store.gameVersions.find((g) => g.game.gameKey === 'caro')!.id;
+    const caroRoom = await request(server)
+      .post('/api/v1/rooms')
+      .set('Authorization', 'Bearer host-token')
+      .send({
+        playMode: 'head_to_head',
+        name: 'Bàn Luyện Caro',
+        visibility: 'public',
+        maxPlayers: 2,
+      })
+      .expect(201);
+
+    const opponentJoin = await request(server)
+      .post('/api/v1/rooms/join')
+      .send({ roomCode: caroRoom.body.data.roomCode })
+      .expect(200);
+    const oppCookie = extractSetCookieValue(opponentJoin.headers);
+
+    const caroStage = await request(server)
+      .post(`/api/v1/tournaments/${caroRoom.body.data.tournamentId}/stages`)
+      .set('Authorization', 'Bearer host-token')
+      .send({
+        name: 'Bàn Caro',
+        gameVersionId: caroVersionId,
+        participantFormat: 'one_vs_one',
+      })
+      .expect(201);
+
+    for (let gameIdx = 0; gameIdx < 12; gameIdx += 1) {
+      await request(server)
+        .post(`/api/v1/stages/${caroStage.body.data.id}/start`)
+        .set('Authorization', 'Bearer host-token')
+        .send({})
+        .expect(200);
+
+      const mList = await request(server)
+        .get(`/api/v1/stages/${caroStage.body.data.id}/matches`)
+        .expect(200);
+      const m = mList.body.data[0];
+      let ver: number = m.stateVersion;
+
+      for (let c = 0; c < 5; c += 1) {
+        const a1 = await request(server)
+          .post(`/api/v1/matches/${m.matchId}/actions`)
+          .set('Authorization', 'Bearer host-token')
+          .send({
+            idempotencyKey: randomUUID(),
+            expectedStateVersion: ver,
+            action: { type: 'place_mark', row: 0, col: c },
+          })
+          .expect(200);
+        ver = a1.body.data.stateVersion;
+        if (c === 4) break;
+
+        const a2 = await request(server)
+          .post(`/api/v1/matches/${m.matchId}/actions`)
+          .set('Cookie', oppCookie)
+          .send({
+            idempotencyKey: randomUUID(),
+            expectedStateVersion: ver,
+            action: { type: 'place_mark', row: 1, col: c },
+          })
+          .expect(200);
+        ver = a2.body.data.stateVersion;
+      }
+
+      if (gameIdx < 11) {
+        await request(server)
+          .post(`/api/v1/rooms/${caroRoom.body.data.id}/rematch`)
+          .set('Authorization', 'Bearer host-token')
+          .expect(200);
+      }
+    }
+
+    const hostHistoryRes = await request(server)
+      .get('/api/v1/me/history')
+      .set('Authorization', 'Bearer host-token')
+      .expect(200);
+    expect(hostHistoryRes.body.data).toHaveLength(10);
+
+    // Guest opponent still has 0 history rows in DB!
+    const oppHistoryRes = await request(server)
+      .get('/api/v1/me/history')
+      .set('Cookie', oppCookie)
+      .expect(200);
+    expect(oppHistoryRes.body.data).toEqual([]);
   });
 });

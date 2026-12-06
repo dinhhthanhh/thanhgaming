@@ -24,6 +24,13 @@ export const RoomCodeSchema = z
   .max(12, 'Mã phòng tối đa 12 ký tự.')
   .regex(/^[A-Z0-9]+$/, 'Mã phòng chỉ gồm chữ cái in hoa và chữ số.');
 
+export const OptionalDisplayNameSchema = z
+  .string()
+  .trim()
+  .optional()
+  .transform((val) => (val && val.length > 0 ? val : undefined))
+  .pipe(DisplayNameSchema.optional());
+
 export const CreateRoomRequestSchema = z.object({
   playMode: PlayModeSchema,
   name: z
@@ -36,6 +43,7 @@ export const CreateRoomRequestSchema = z.object({
         .max(120, 'Tên phòng tối đa 120 ký tự.')
         .refine((val) => !hasForbiddenTextChars(val), 'Tên phòng chứa ký tự không hợp lệ.'),
     ),
+  hostDisplayName: OptionalDisplayNameSchema,
   description: z
     .string()
     .trim()
@@ -62,10 +70,15 @@ export const JoinRoomRequestSchema = z.object({
     .max(128)
     .optional()
     .or(z.literal('').transform(() => undefined)),
-  displayName: DisplayNameSchema.optional(),
+  displayName: OptionalDisplayNameSchema,
   asSpectator: z.boolean().default(false),
 });
 export type JoinRoomRequest = z.infer<typeof JoinRoomRequestSchema>;
+
+export const SwitchSeatRequestSchema = z.object({
+  seat: z.enum(['player', 'spectator']),
+});
+export type SwitchSeatRequest = z.infer<typeof SwitchSeatRequestSchema>;
 
 export const AssignableRoomRoleSchema = z.enum(['co_host', 'referee', 'player', 'spectator']);
 export type AssignableRoomRole = z.infer<typeof AssignableRoomRoleSchema>;
@@ -132,6 +145,7 @@ export const JoinRoomResponseSchema = createApiSuccessEnvelopeSchema(
     room: RoomSummarySchema,
     player: PlayerIdentitySchema,
     membership: RoomMemberPublicSchema,
+    autoSeatedAsSpectator: z.boolean().default(false),
   }),
 );
 export type JoinRoomResponse = z.infer<typeof JoinRoomResponseSchema>;

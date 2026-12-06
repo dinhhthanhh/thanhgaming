@@ -3,6 +3,7 @@ import {
   BUILTIN_GAME_MANIFESTS,
   type BuiltinGameManifest,
   CaroConfigSchema,
+  CoCaNguaConfigSchema,
   FlappyBirdConfigSchema,
   PikachuConfigSchema,
   type PlayMode,
@@ -47,6 +48,8 @@ export class GameRegistryService {
       switch (manifest.gameKey) {
         case 'caro':
           return CaroConfigSchema.safeParse(rawConfig ?? {});
+        case 'co-ca-ngua':
+          return CoCaNguaConfigSchema.safeParse(rawConfig ?? {});
         case 'sliding-puzzle':
           return SlidingPuzzleConfigSchema.safeParse(rawConfig ?? {});
         case 'pikachu-matching':

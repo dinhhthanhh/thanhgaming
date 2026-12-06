@@ -24,10 +24,13 @@
 |---|---|---|---|
 | GET | `/play-modes` | Public | Three creation modes and metadata |
 | GET | `/games?playMode=...` | Public | Filtered game catalog |
-| POST | `/sessions/register` | Public (rate-limited) | Register confirmed Host account via Supabase Auth |
+| GET | `/me/history` | Account/Guest | Recent 10 match summaries (logged-in accounts only; empty for guests) |
+| POST | `/sessions/register` | Public (rate-limited) | Register confirmed account via Supabase Auth |
 | POST | `/sessions/socket-token` | Guest/account | Issue short-lived WebSocket handshake ticket |
-| POST | `/rooms` | Account | Create room; `playMode` required |
-| POST | `/rooms/join` | Guest/account | Join as player (`waiting`) or spectator (`waiting`/`running`/`finished`) |
+| POST | `/rooms` | Guest/account | Create room (auto-issues Guest session & `UserXXXX` if unauthenticated) |
+| POST | `/rooms/join` | Guest/account | Join room; auto-seats latecomers as spectator in `head_to_head` |
+| POST | `/rooms/:id/seat` | Room member | Switch between `player` seat and `spectator` bench while `waiting` |
+| POST | `/rooms/:id/rematch` | Host | Reset room table to `waiting` for the next match & seat rotation |
 | GET | `/stages/:id/matches` | Public room / Member | Public match states for players and spectators |
 | GET | `/stages/:id/leaderboard` | Public room / Member | Live or finalized stage leaderboard |
 | POST | `/rooms/:id/tournament` | Host | Create or return the room's tournament |

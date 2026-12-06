@@ -21,12 +21,14 @@ import {
   Loader2,
   Play,
   Plus,
+  RotateCcw,
   Trash2,
   Trophy,
 } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
 import type { Socket } from 'socket.io-client';
 import { CaroBoard } from '@/features/games/caro-board';
+import { CoCaNguaBoard } from '@/features/games/co-ca-ngua-board';
 import { FlappyBirdCanvas } from '@/features/games/flappy-bird-canvas';
 import { PikachuGame } from '@/features/games/pikachu-game';
 import { SlidingPuzzleGame } from '@/features/games/sliding-puzzle-game';
@@ -39,6 +41,7 @@ import {
   fetchStageLeaderboard,
   fetchStageMatches,
   finalizeStage,
+  rematchRoom,
   startStage,
   startStageAttempt,
   submitStageAttempt,
@@ -72,7 +75,10 @@ export function TournamentArena({
 }: TournamentArenaProps) {
   const { room, tournament, currentStage } = snapshot;
   const viewerRole = room.viewerRole;
-  const isHostAdmin = viewerRole === 'owner' || viewerRole === 'co_host';
+  const isHostAdmin =
+    Boolean(viewer && room.ownerPlayerId === viewer.id) ||
+    viewerRole === 'owner' ||
+    viewerRole === 'co_host';
   const isSpectator = viewerRole === 'spectator' || viewerRole === null;
 
   const [selectedStageId, setSelectedStageId] = useState<string | null>(
@@ -101,6 +107,7 @@ export function TournamentArena({
   // Stage lifecycle actions
   const [isStartingStage, setIsStartingStage] = useState(false);
   const [isFinalizingStage, setIsFinalizingStage] = useState(false);
+  const [isRematching, setIsRematching] = useState(false);
   const [arenaMessage, setArenaMessage] = useState<{
     readonly kind: 'success' | 'error';
     readonly text: string;
@@ -108,7 +115,6 @@ export function TournamentArena({
 
   // Live Gameplay State
   const [matches, setMatches] = useState<readonly MatchView[]>([]);
-  const [watchedMatchId, setWatchedMatchId] = useState<string | null>(null);
 
   const [mySession, setMySession] = useState<PlayerStageSessionView | null>(null);
   const [activeAttempt, setActiveAttempt] = useState<PlayerAttemptView | null>(null);
@@ -357,6 +363,30 @@ export function TournamentArena({
     }
   };
 
+  const handleRematch = async () => {
+    setArenaMessage(null);
+    setIsRematching(true);
+    try {
+      await rematchRoom(room.id);
+      setMatches([]);
+      setLeaderboard(null);
+      setMySession(null);
+      setActiveAttempt(null);
+      await onSnapshotRefresh();
+      setArenaMessage({
+        kind: 'success',
+        text: 'Đã mở lại sảnh chờ ván mới! Người đang chờ có thể ngồi vào ghế chơi ngay.',
+      });
+    } catch (err) {
+      setArenaMessage({
+        kind: 'error',
+        text: err instanceof ApiClientError ? err.message : 'Chưa mở lại được ván mới lúc này.',
+      });
+    } finally {
+      setIsRematching(false);
+    }
+  };
+
   const handleStartMyAttempt = async () => {
     if (!activeStage) return;
     setArenaMessage(null);
@@ -406,11 +436,7 @@ export function TournamentArena({
       null)
     : null;
 
-  const displayedMatch =
-    matches.find((m) => m.matchId === watchedMatchId) ??
-    myActiveMatch ??
-    matches[matches.length - 1] ??
-    null;
+  const displayedMatch = myActiveMatch ?? matches[matches.length - 1] ?? null;
 
   const validatedAttempts = mySession?.attempts.filter((a) => a.status === 'validated') ?? [];
   const canStartAnotherAttempt =
@@ -453,6 +479,7 @@ export function TournamentArena({
         </div>
 
         {isHostAdmin &&
+          room.playMode !== 'head_to_head' &&
           tournament.status !== 'completed' &&
           tournament.status !== 'cancelled' &&
           tournament.stages.length > 0 && (
@@ -716,21 +743,41 @@ export function TournamentArena({
                   </button>
                 )}
 
-              {isHostAdmin && activeStage.status === 'running' && (
-                <button
-                  type="button"
-                  disabled={isFinalizingStage}
-                  onClick={() => void handleFinalizeStage(activeStage)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-slate-950 transition hover:bg-amber-400 disabled:opacity-50"
-                >
-                  {isFinalizingStage ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Flag className="h-4 w-4" />
-                  )}
-                  Chốt kết quả vòng này
-                </button>
-              )}
+              {isHostAdmin &&
+                room.playMode === 'head_to_head' &&
+                (displayedMatch?.status === 'completed' || activeStage.status === 'completed') && (
+                  <button
+                    type="button"
+                    disabled={isRematching}
+                    onClick={() => void handleRematch()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-extrabold text-slate-950 shadow-sm transition hover:bg-emerald-400 disabled:opacity-50"
+                  >
+                    {isRematching ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <RotateCcw className="h-4 w-4" />
+                    )}
+                    Mở ván mới (Đổi ghế / Chơi tiếp)
+                  </button>
+                )}
+
+              {isHostAdmin &&
+                room.playMode !== 'head_to_head' &&
+                activeStage.status === 'running' && (
+                  <button
+                    type="button"
+                    disabled={isFinalizingStage}
+                    onClick={() => void handleFinalizeStage(activeStage)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-slate-950 transition hover:bg-amber-400 disabled:opacity-50"
+                  >
+                    {isFinalizingStage ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Flag className="h-4 w-4" />
+                    )}
+                    Chốt kết quả vòng này
+                  </button>
+                )}
             </div>
           </div>
 
@@ -745,46 +792,34 @@ export function TournamentArena({
             </div>
           )}
 
-          {/* Màn hình chơi Đối kháng (Cờ Caro) */}
+          {/* Màn hình chơi Đối kháng (Cờ Caro / Cờ Cá Ngựa) */}
           {room.playMode === 'head_to_head' &&
             (activeStage.status === 'running' || activeStage.status === 'completed') && (
               <div className="space-y-4">
-                {matches.length > 1 && (
-                  <div className="flex flex-wrap gap-2">
-                    {matches.map((m) => {
-                      const s1 = m.sides.find((s) => s.sideNo === 1)?.displayName ?? 'P1';
-                      const s2 = m.sides.find((s) => s.sideNo === 2)?.displayName ?? 'Miễn đấu';
-                      const isPicked = displayedMatch?.matchId === m.matchId;
-                      return (
-                        <button
-                          key={m.matchId}
-                          type="button"
-                          onClick={() => setWatchedMatchId(m.matchId)}
-                          className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                            isPicked
-                              ? 'border-indigo-400 bg-indigo-500/20 text-white'
-                              : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700'
-                          }`}
-                        >
-                          Nhánh {m.roundNumber} · Bàn {m.matchNumber}: {s1} vs {s2}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {displayedMatch && (
-                  <CaroBoard
-                    match={displayedMatch}
-                    viewerId={viewerId}
-                    socket={socket}
-                    onMatchUpdated={(updated) => {
-                      setMatches((prev) =>
-                        prev.map((m) => (m.matchId === updated.matchId ? updated : m)),
-                      );
-                    }}
-                  />
-                )}
+                {displayedMatch &&
+                  (activeStage.gameKey === 'co-ca-ngua' ? (
+                    <CoCaNguaBoard
+                      match={displayedMatch}
+                      viewerId={viewerId}
+                      socket={socket}
+                      onMatchUpdated={(updated) => {
+                        setMatches((prev) =>
+                          prev.map((m) => (m.matchId === updated.matchId ? updated : m)),
+                        );
+                      }}
+                    />
+                  ) : (
+                    <CaroBoard
+                      match={displayedMatch}
+                      viewerId={viewerId}
+                      socket={socket}
+                      onMatchUpdated={(updated) => {
+                        setMatches((prev) =>
+                          prev.map((m) => (m.matchId === updated.matchId ? updated : m)),
+                        );
+                      }}
+                    />
+                  ))}
               </div>
             )}
 

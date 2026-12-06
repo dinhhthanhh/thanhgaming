@@ -25,6 +25,7 @@ import {
   type RoomResponse,
   type RoomSnapshotResponse,
   SetReadyRequestSchema,
+  SwitchSeatRequestSchema,
   UpdateMemberRoleRequestSchema,
 } from '@thanhgaming/contracts';
 import type { Response } from 'express';
@@ -35,7 +36,7 @@ import {
   getOrCreateRequestId,
   type RequestWithContext,
 } from '../../common/http/request-context.js';
-import { CurrentActor, RequireAccountGuard, RequireAuthGuard } from '../auth/auth.guard.js';
+import { CurrentActor, RequireAuthGuard } from '../auth/auth.guard.js';
 import { AuthService } from '../auth/auth.service.js';
 import { TokenService } from '../auth/token.service.js';
 import { RoomsService } from './rooms.service.js';
@@ -49,16 +50,24 @@ export class RoomsController {
   ) {}
 
   @Post()
-  @UseGuards(RequireAccountGuard)
   async createRoom(
-    @CurrentActor() actor: AuthenticatedActor,
     @Body() body: unknown,
     @Req() req: RequestWithContext,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<RoomResponse> {
     const requestId = getOrCreateRequestId(req);
     const input = parseWithSchema(CreateRoomRequestSchema, body, { missingPlayModeCode: true });
-    const room = await this.roomsService.createRoom(actor, input, requestId);
-    return { data: room, meta: { requestId } };
+    const existingActor = await this.authService.resolveOptionalActor(req);
+    const created = await this.roomsService.createRoom({
+      existingActor,
+      input,
+      clientIp: getClientIp(req),
+      requestId,
+    });
+    if (created.issuedGuestJwt) {
+      this.tokenService.setGuestCookie(res, created.issuedGuestJwt, req);
+    }
+    return { data: created.room, meta: { requestId } };
   }
 
   @Post('join')
@@ -87,6 +96,7 @@ export class RoomsController {
         room: joined.room,
         player: joined.player,
         membership: joined.membership,
+        autoSeatedAsSpectator: joined.autoSeatedAsSpectator,
       },
       meta: { requestId },
     };
@@ -112,6 +122,21 @@ export class RoomsController {
     const viewer = await this.authService.resolveOptionalActor(req);
     const snapshot = await this.roomsService.getRoomSnapshot({ roomId }, viewer);
     return { data: snapshot, meta: { requestId } };
+  }
+
+  @Post(':roomId/seat')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(RequireAuthGuard)
+  async switchSeat(
+    @Param('roomId') roomId: string,
+    @CurrentActor() actor: AuthenticatedActor,
+    @Body() body: unknown,
+    @Req() req: RequestWithContext,
+  ): Promise<RoomMemberMutationResponse> {
+    const requestId = getOrCreateRequestId(req);
+    const input = parseWithSchema(SwitchSeatRequestSchema, body);
+    const updated = await this.roomsService.switchSeat(roomId, actor, input.seat);
+    return { data: updated, meta: { requestId } };
   }
 
   @Post(':roomId/ready')

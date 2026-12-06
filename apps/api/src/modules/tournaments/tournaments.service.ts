@@ -73,20 +73,76 @@ export class TournamentsService implements OnModuleDestroy {
     if (actor.platformRoles.includes('admin') || actor.platformRoles.includes('super_admin')) {
       return;
     }
-    const member = await this.prismaService.db.roomMember.findUnique({
-      where: { roomId_playerId: { roomId, playerId: actor.player.id } },
-      select: { role: true, status: true },
-    });
-    if (
-      !member ||
-      member.status !== 'active' ||
-      (member.role !== 'owner' && member.role !== 'co_host')
-    ) {
+    const [room, member] = await Promise.all([
+      this.prismaService.db.room.findUnique({
+        where: { id: roomId },
+        select: { ownerPlayerId: true },
+      }),
+      this.prismaService.db.roomMember.findUnique({
+        where: { roomId_playerId: { roomId, playerId: actor.player.id } },
+        select: { role: true, status: true },
+      }),
+    ]);
+
+    const isRoomCreator = room?.ownerPlayerId === actor.player.id && member?.status === 'active';
+    const isCoHostOrOwner =
+      member?.status === 'active' && (member.role === 'owner' || member.role === 'co_host');
+
+    if (!isRoomCreator && !isCoHostOrOwner) {
       throw new DomainException(
         'ROLE_FORBIDDEN',
-        'Chỉ Chủ phòng hoặc Phó phòng mới được điều khiển vòng đấu.',
+        'Chỉ Chủ phòng hoặc Phó phòng mới được điều khiển bàn đấu.',
         HttpStatus.FORBIDDEN,
       );
+    }
+  }
+
+  private async recordAccountPlayHistoryInTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      readonly playerId: string;
+      readonly authUserId: string | null;
+      readonly gameKey: string;
+      readonly gameName: string;
+      readonly playMode: 'head_to_head' | 'elimination' | 'score_attack';
+      readonly roomName: string;
+      readonly outcomeLabel: string;
+      readonly isWin: boolean;
+      readonly scoreValue: number | null;
+      readonly opponentSummary: string | null;
+    },
+  ): Promise<void> {
+    // Guests do not save history in DB
+    if (!params.authUserId) {
+      return;
+    }
+
+    await tx.playerPlayHistory.create({
+      data: {
+        playerId: params.playerId,
+        gameKey: params.gameKey,
+        gameName: params.gameName,
+        playMode: params.playMode,
+        roomName: params.roomName,
+        outcomeLabel: params.outcomeLabel,
+        isWin: params.isWin,
+        scoreValue: params.scoreValue,
+        opponentSummary: params.opponentSummary,
+      },
+    });
+
+    // Strictly retain at most 10 newest records per account to prevent DB bloat
+    const overflow = await tx.playerPlayHistory.findMany({
+      where: { playerId: params.playerId },
+      orderBy: [{ playedAt: 'desc' }, { id: 'desc' }],
+      skip: 10,
+      select: { id: true },
+    });
+
+    if (overflow.length > 0) {
+      await tx.playerPlayHistory.deleteMany({
+        where: { id: { in: overflow.map((r) => r.id) } },
+      });
     }
   }
 
@@ -325,13 +381,26 @@ export class TournamentsService implements OnModuleDestroy {
           orderBy: { joinedAt: 'asc' },
         });
 
-        const minRequired = stage.playMode === 'head_to_head' ? 2 : 1;
+        const minRequired =
+          stage.playMode === 'head_to_head' ? Math.max(2, stage.gameVersion.minPlayers) : 1;
         if (activeMembers.length < minRequired) {
           throw new DomainException(
             'PLAYER_COUNT_OUT_OF_RANGE',
             stage.playMode === 'head_to_head'
-              ? 'Cần ít nhất 2 người chơi trong phòng để bắt đầu đấu đối kháng.'
+              ? `Cần ít nhất ${minRequired} người ngồi ghế chơi để bắt đầu ván đấu.`
               : 'Cần ít nhất 1 người chơi trong phòng để bắt đầu vòng đấu.',
+            HttpStatus.UNPROCESSABLE_ENTITY,
+          );
+        }
+
+        if (
+          stage.playMode === 'head_to_head' &&
+          stage.participantFormat === 'free_for_all' &&
+          activeMembers.length > stage.gameVersion.maxPlayers
+        ) {
+          throw new DomainException(
+            'PLAYER_COUNT_OUT_OF_RANGE',
+            `Trò chơi này tối đa ${stage.gameVersion.maxPlayers} người chơi trên bàn.`,
             HttpStatus.UNPROCESSABLE_ENTITY,
           );
         }
@@ -377,18 +446,30 @@ export class TournamentsService implements OnModuleDestroy {
         );
       }
 
-      // Create sessions or bracket matches by playMode
+      // Create sessions or table/bracket matches by playMode
       if (stage.playMode === 'head_to_head') {
-        await this.createBracketRoundInTx(tx, {
-          stageId: stage.id,
-          roundNumber: 1,
-          gameVersionId: stage.gameVersionId,
-          gameKey: stage.gameVersion.game.gameKey,
-          gameConfig: stage.gameConfig,
-          participants: stageParticipants,
-          now,
-          deadlineAt,
-        });
+        if (stage.participantFormat === 'free_for_all' || stageParticipants.length <= 2) {
+          await this.createSingleTableMatchInTx(tx, {
+            stageId: stage.id,
+            gameVersionId: stage.gameVersionId,
+            gameKey: stage.gameVersion.game.gameKey,
+            gameConfig: stage.gameConfig,
+            participants: stageParticipants,
+            now,
+            deadlineAt,
+          });
+        } else {
+          await this.createBracketRoundInTx(tx, {
+            stageId: stage.id,
+            roundNumber: 1,
+            gameVersionId: stage.gameVersionId,
+            gameKey: stage.gameVersion.game.gameKey,
+            gameConfig: stage.gameConfig,
+            participants: stageParticipants,
+            now,
+            deadlineAt,
+          });
+        }
       } else {
         for (const sp of stageParticipants) {
           await tx.gameSession.create({
@@ -431,20 +512,25 @@ export class TournamentsService implements OnModuleDestroy {
         },
       });
 
-      await this.auditService.record(
-        {
-          actorPlayerId: actor.player.id,
-          actorAuthUserId: actor.authUserId,
-          actorType: 'player',
-          roomId,
-          tournamentId: stage.tournamentId,
-          stageId: stage.id,
-          action: 'STAGE_STARTED',
-          metadata: { stageNumber: stage.stageNumber, participantsCount: stageParticipants.length },
-          requestId,
-        },
-        tx,
-      );
+      if (!actor.player.isGuest) {
+        await this.auditService.record(
+          {
+            actorPlayerId: actor.player.id,
+            actorAuthUserId: actor.authUserId,
+            actorType: 'player',
+            roomId,
+            tournamentId: stage.tournamentId,
+            stageId: stage.id,
+            action: 'STAGE_STARTED',
+            metadata: {
+              stageNumber: stage.stageNumber,
+              participantsCount: stageParticipants.length,
+            },
+            requestId,
+          },
+          tx,
+        );
+      }
 
       return started;
     });
@@ -453,6 +539,60 @@ export class TournamentsService implements OnModuleDestroy {
     this.realtimeBus.emitToRoom(roomId, 'stage:started', brief);
     this.realtimeBus.emitToRoom(roomId, 'tournament:updated', { roomId });
     return brief;
+  }
+
+  private async createSingleTableMatchInTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      readonly stageId: string;
+      readonly gameVersionId: string;
+      readonly gameKey: string;
+      readonly gameConfig: unknown;
+      readonly participants: readonly { readonly id: string }[];
+      readonly now: Date;
+      readonly deadlineAt: Date;
+    },
+  ): Promise<void> {
+    const match = await tx.match.create({
+      data: {
+        stageId: params.stageId,
+        roundNumber: 1,
+        matchNumber: 1,
+        status: 'in_progress',
+        startedAt: params.now,
+      },
+    });
+
+    await tx.matchSide.createMany({
+      data: params.participants.map((p, idx) => ({
+        matchId: match.id,
+        sideNo: idx + 1,
+        stageParticipantId: p.id,
+        isWinner: false,
+      })),
+    });
+
+    const initialBoard = this.matchEngine.createInitialState(
+      params.gameKey,
+      params.gameConfig,
+      params.participants.length,
+    );
+
+    await tx.gameSession.create({
+      data: {
+        stageId: params.stageId,
+        scope: 'match',
+        matchId: match.id,
+        gameVersionId: params.gameVersionId,
+        publicConfig: asRecord(params.gameConfig) as Prisma.InputJsonObject,
+        status: 'started',
+        authoritativeState: initialBoard as Prisma.InputJsonObject,
+        stateVersion: 0,
+        turnStageParticipantId: params.participants[0]?.id ?? null,
+        startedAt: params.now,
+        deadlineAt: params.deadlineAt,
+      },
+    });
   }
 
   private async createBracketRoundInTx(
@@ -695,8 +835,13 @@ export class TournamentsService implements OnModuleDestroy {
         include: {
           stage: {
             include: {
-              tournament: { select: { roomId: true } },
-              gameVersion: { include: { game: { select: { gameKey: true } } } },
+              tournament: {
+                select: {
+                  roomId: true,
+                  room: { select: { name: true } },
+                },
+              },
+              gameVersion: { include: { game: { select: { gameKey: true, name: true } } } },
             },
           },
           sides: {
@@ -705,7 +850,9 @@ export class TournamentsService implements OnModuleDestroy {
               stageParticipant: {
                 include: {
                   tournamentParticipant: {
-                    include: { player: { select: { id: true, displayName: true } } },
+                    include: {
+                      player: { select: { id: true, displayName: true, authUserId: true } },
+                    },
                   },
                 },
               },
@@ -779,7 +926,10 @@ export class TournamentsService implements OnModuleDestroy {
         },
       });
 
-      const nextSide = match.sides.find((s) => s.sideNo !== actorSide.sideNo);
+      const nextSide =
+        transition.nextActiveSideNo !== null
+          ? match.sides.find((s) => s.sideNo === transition.nextActiveSideNo)
+          : null;
       const nextTurnParticipantId = transition.finished
         ? null
         : (nextSide?.stageParticipantId ?? null);
@@ -819,6 +969,43 @@ export class TournamentsService implements OnModuleDestroy {
           where: { matchId: match.id, sideNo: resolvedWinnerSideNo },
           data: { isWinner: true },
         });
+
+        // Purge action event rows of the completed match immediately to keep DB compact
+        await tx.gameActionEvent.deleteMany({
+          where: { sessionId: session.id },
+        });
+
+        // Record match history ONLY for logged-in accounts (strictly capped at 10 newest per player)
+        for (const side of match.sides) {
+          const p = side.stageParticipant?.tournamentParticipant.player;
+          if (!p || !p.authUserId) {
+            continue;
+          }
+          const isWinner = side.sideNo === resolvedWinnerSideNo;
+          const others = match.sides
+            .filter((o) => o.sideNo !== side.sideNo)
+            .map((o) => o.stageParticipant?.tournamentParticipant.player.displayName)
+            .filter((n): n is string => Boolean(n));
+          const opponentSummary =
+            others.length === 1
+              ? `Đấu với ${others[0]}`
+              : others.length > 1
+                ? `Cùng bàn: ${others.join(', ')}`
+                : null;
+
+          await this.recordAccountPlayHistoryInTx(tx, {
+            playerId: p.id,
+            authUserId: p.authUserId,
+            gameKey: match.stage.gameVersion.game.gameKey,
+            gameName: match.stage.gameVersion.game.name,
+            playMode: 'head_to_head',
+            roomName: match.stage.tournament.room.name,
+            outcomeLabel: isWinner ? 'Thắng ván đấu 🏆' : 'Hoàn thành ván đấu',
+            isWin: isWinner,
+            scoreValue: isWinner ? 1 : 0,
+            opponentSummary,
+          });
+        }
 
         // Check if entire bracket round finished -> spawn next round automatically if >= 2 winners!
         const roundMatches = await tx.match.findMany({
@@ -1502,7 +1689,7 @@ export class TournamentsService implements OnModuleDestroy {
       include: {
         tournament: {
           include: {
-            room: { select: { id: true } },
+            room: { select: { id: true, name: true } },
             stages: { orderBy: { stageNumber: 'asc' } },
           },
         },
@@ -1661,23 +1848,51 @@ export class TournamentsService implements OnModuleDestroy {
         },
       });
 
-      await this.auditService.record(
-        {
-          actorPlayerId: actor.player.id,
-          actorAuthUserId: actor.authUserId,
-          actorType: 'player',
-          roomId,
-          tournamentId: stage.tournamentId,
-          stageId: stage.id,
-          action: 'STAGE_FINALIZED',
-          metadata: {
-            qualifiedCount: qualifiedEntries.length,
-            nextStageId: canAdvanceToNextStage ? (nextStage?.id ?? null) : null,
-          } as Prisma.InputJsonObject,
-          requestId,
-        },
-        tx,
-      );
+      if (stage.playMode !== 'head_to_head') {
+        const playerRecords = await tx.player.findMany({
+          where: { id: { in: ranked.map((r) => r.playerId) }, authUserId: { not: null } },
+          select: { id: true, authUserId: true },
+        });
+        const authByPlayerId = new Map(playerRecords.map((p) => [p.id, p.authUserId]));
+
+        for (const entry of ranked) {
+          const authUserId = authByPlayerId.get(entry.playerId) ?? null;
+          if (!authUserId) continue;
+          const isTop1 = entry.rank === 1 && entry.resultStatus === 'VALID';
+          await this.recordAccountPlayHistoryInTx(tx, {
+            playerId: entry.playerId,
+            authUserId,
+            gameKey: stage.gameVersion.game.gameKey,
+            gameName: stage.gameVersion.game.name,
+            playMode: stage.playMode,
+            roomName: stage.tournament.room.name,
+            outcomeLabel: isTop1 ? 'Hạng #1 🏆' : `Hạng #${entry.rank}`,
+            isWin: isTop1,
+            scoreValue: entry.score,
+            opponentSummary: `${ranked.length} người tham gia`,
+          });
+        }
+      }
+
+      if (!actor.player.isGuest) {
+        await this.auditService.record(
+          {
+            actorPlayerId: actor.player.id,
+            actorAuthUserId: actor.authUserId,
+            actorType: 'player',
+            roomId,
+            tournamentId: stage.tournamentId,
+            stageId: stage.id,
+            action: 'STAGE_FINALIZED',
+            metadata: {
+              qualifiedCount: qualifiedEntries.length,
+              nextStageId: canAdvanceToNextStage ? (nextStage?.id ?? null) : null,
+            } as Prisma.InputJsonObject,
+            requestId,
+          },
+          tx,
+        );
+      }
 
       return finalized;
     });
@@ -1692,6 +1907,75 @@ export class TournamentsService implements OnModuleDestroy {
     this.realtimeBus.emitToRoom(roomId, 'tournament:updated', { roomId });
 
     return brief;
+  }
+
+  async resetRoomForRematch(
+    roomId: string,
+    actor: AuthenticatedActor,
+  ): Promise<{ readonly reset: true }> {
+    assertUuid(roomId);
+    await this.assertRoomHostOrAdmin(roomId, actor);
+
+    const tournament = await this.prismaService.db.tournament.findUnique({
+      where: { roomId },
+      include: { stages: { orderBy: { stageNumber: 'asc' } } },
+    });
+
+    if (!tournament) {
+      throw new DomainException('NOT_FOUND', 'Không tìm thấy bàn đấu.', HttpStatus.NOT_FOUND);
+    }
+
+    for (const st of tournament.stages) {
+      const pending = this.leaderboardTimers.get(st.id);
+      if (pending) {
+        clearTimeout(pending);
+        this.leaderboardTimers.delete(st.id);
+      }
+    }
+
+    const nextExpires = new Date(Date.now() + 3 * 60 * 60 * 1000);
+
+    await this.prismaService.db.$transaction(async (tx) => {
+      const stageIds = tournament.stages.map((s) => s.id);
+      if (stageIds.length > 0) {
+        await tx.match.deleteMany({ where: { stageId: { in: stageIds } } });
+        await tx.gameSession.deleteMany({ where: { stageId: { in: stageIds } } });
+        await tx.stageResult.deleteMany({ where: { stageId: { in: stageIds } } });
+        await tx.stageParticipant.deleteMany({ where: { stageId: { in: stageIds } } });
+      }
+      await tx.tournamentParticipant.deleteMany({ where: { tournamentId: tournament.id } });
+
+      for (const st of tournament.stages) {
+        await tx.tournamentStage.update({
+          where: { id: st.id },
+          data: {
+            status: 'ready',
+            startedAt: null,
+            deadlineAt: null,
+            completedAt: null,
+          },
+        });
+      }
+
+      await tx.tournament.update({
+        where: { id: tournament.id },
+        data: {
+          status: 'draft',
+          completedAt: null,
+        },
+      });
+
+      await tx.room.update({
+        where: { id: roomId },
+        data: {
+          status: 'waiting',
+          expiresAt: nextExpires,
+        },
+      });
+    });
+
+    this.realtimeBus.emitToRoom(roomId, 'tournament:updated', { roomId });
+    return { reset: true };
   }
 
   private toStageBrief(stage: {
