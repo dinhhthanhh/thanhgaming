@@ -16,6 +16,8 @@ import {
   CheckCircle2,
   Copy,
   DoorOpen,
+  Eye,
+  Gamepad2,
   KeyRound,
   Link2,
   Loader2,
@@ -39,6 +41,7 @@ import {
   closeRoom,
   fetchMe,
   fetchRoomSnapshot,
+  joinRoom,
   kickRoomMember,
   leaveRoom,
   setRoomReadyHttp,
@@ -84,13 +87,18 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [copiedTarget, setCopiedTarget] = useState<'code' | 'link' | null>(null);
+  const [copiedTarget, setCopiedTarget] = useState<'code' | 'playLink' | 'watchLink' | null>(null);
   const [busyMemberId, setBusyMemberId] = useState<string | null>(null);
   const [isTogglingReady, setIsTogglingReady] = useState(false);
   const [isLeaving, setIsLeaving] = useState(false);
   const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const [closeReason, setCloseReason] = useState('');
   const [isClosingRoom, setIsClosingRoom] = useState(false);
+
+  // Quick join / watch directly from room page
+  const [quickJoinName, setQuickJoinName] = useState('');
+  const [quickJoinPassword, setQuickJoinPassword] = useState('');
+  const [isQuickJoining, setIsQuickJoining] = useState<'play' | 'watch' | null>(null);
 
   const [feedback, setFeedback] = useState<{
     readonly kind: 'success' | 'error';
@@ -282,7 +290,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
       .finally(() => setIsRefreshing(false));
   };
 
-  const handleCopy = async (kind: 'code' | 'link', text: string) => {
+  const handleCopy = async (kind: 'code' | 'playLink' | 'watchLink', text: string) => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedTarget(kind);
@@ -291,6 +299,42 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
       }, 2000);
     } catch {
       setFeedback({ kind: 'error', message: 'Trình duyệt chưa cho phép sao chép tự động.' });
+    }
+  };
+
+  const handleQuickJoin = async (asSpectator: boolean, roomCode: string) => {
+    setFeedback(null);
+    const trimmedName = quickJoinName.trim() || viewer?.displayName || '';
+    if (!viewer && !trimmedName) {
+      setFeedback({
+        kind: 'error',
+        message: 'Bạn hãy nhập biệt danh ở ô bên dưới trước khi vào phòng nhé!',
+      });
+      return;
+    }
+
+    setIsQuickJoining(asSpectator ? 'watch' : 'play');
+    try {
+      await joinRoom({
+        roomCode,
+        displayName: trimmedName || undefined,
+        password: quickJoinPassword || undefined,
+        asSpectator,
+      });
+      await syncFromServer();
+      setFeedback({
+        kind: 'success',
+        message: asSpectator
+          ? 'Bạn đã vào chế độ Khán giả — đang kết nối bàn đấu trực tiếp!'
+          : 'Bạn đã tham gia phòng thi đấu!',
+      });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        message: err instanceof ApiClientError ? err.message : 'Chưa thể vào phòng lúc này.',
+      });
+    } finally {
+      setIsQuickJoining(null);
     }
   };
 
@@ -477,6 +521,8 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     selfMember.role !== 'owner' &&
     room.status === 'waiting';
   const readyCount = members.filter((m) => m.role !== 'spectator' && m.isReady).length;
+  const spectatorCount = members.filter((m) => m.role === 'spectator').length;
+  const canJoinAsPlayer = room.status === 'waiting' && room.activePlayers < room.maxPlayers;
 
   return (
     <div className="space-y-6">
@@ -556,12 +602,12 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
             )}
           </div>
 
-          {/* Mã mời bạn bè */}
+          {/* Mã mời bạn bè & Khán giả */}
           <div className="rounded-2xl border border-slate-700/80 bg-slate-950/80 p-4">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              Mã phòng mời bạn bè
+              Mời người chơi &amp; Khán giả vào xem
             </p>
-            <div className="mt-1.5 flex flex-wrap items-center gap-2.5">
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
               <span className="font-mono text-2xl font-extrabold tracking-widest text-emerald-300">
                 {room.roomCode}
               </span>
@@ -585,22 +631,49 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
               <button
                 type="button"
                 onClick={() =>
-                  void handleCopy('link', `${window.location.origin}/join?code=${room.roomCode}`)
+                  void handleCopy(
+                    'playLink',
+                    `${window.location.origin}/join?code=${room.roomCode}`,
+                  )
                 }
-                className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1.5 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25"
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
               >
-                {copiedTarget === 'link' ? (
+                {copiedTarget === 'playLink' ? (
                   <>
                     <Check className="h-3.5 w-3.5 text-emerald-400" />
-                    Đã chép link
+                    Đã chép link đấu
                   </>
                 ) : (
                   <>
                     <Link2 className="h-3.5 w-3.5" />
-                    Gửi link mời
+                    Link mời đấu
                   </>
                 )}
               </button>
+              {room.allowSpectators && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleCopy(
+                      'watchLink',
+                      `${window.location.origin}/join?code=${room.roomCode}&watch=1`,
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1.5 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25"
+                >
+                  {copiedTarget === 'watchLink' ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      Đã chép link xem
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="h-3.5 w-3.5" />
+                      Link mời xem
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -610,11 +683,17 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
           <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
             <span className="inline-flex items-center gap-1.5 font-bold text-white">
               <Users className="h-4 w-4 text-indigo-400" />
-              Người chơi: {room.activePlayers} / {room.maxPlayers}
+              Người thi đấu: {room.activePlayers} / {room.maxPlayers}
             </span>
             <span>
               Sẵn sàng: {readyCount} / {room.activePlayers}
             </span>
+            {room.allowSpectators && (
+              <span className="inline-flex items-center gap-1 text-indigo-200">
+                <Eye className="h-3.5 w-3.5 text-indigo-400" />
+                Khán giả: {spectatorCount}
+              </span>
+            )}
             {viewerRole && (
               <span className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 font-semibold text-indigo-200">
                 <Shield className="h-3.5 w-3.5" />
@@ -653,16 +732,6 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
               <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
               Tải lại
             </button>
-
-            {viewerRole === null && room.status === 'waiting' && (
-              <Link
-                href={`/join?code=${room.roomCode}`}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 transition hover:bg-emerald-400"
-              >
-                <KeyRound className="h-3.5 w-3.5" />
-                Tham gia chơi
-              </Link>
-            )}
 
             {canLeave && (
               <button
@@ -734,6 +803,77 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
         )}
       </section>
 
+      {/* Khung vào nhanh cho người mới mở link phòng (Vào thi đấu hoặc Vào xem trực tiếp) */}
+      {viewerRole === null && isRoomOpen && (canJoinAsPlayer || room.allowSpectators) && (
+        <section className="rounded-2xl border border-indigo-400/40 bg-indigo-500/10 p-5">
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div className="space-y-2 min-w-[240px] flex-1">
+              <h2 className="text-sm font-extrabold text-white">
+                {canJoinAsPlayer
+                  ? 'Bạn muốn vào bàn thi đấu hay chỉ đứng ngoài xem cổ vũ?'
+                  : 'Bàn đấu đã đủ người hoặc đang diễn ra — Vào xem trực tiếp ngay!'}
+              </h2>
+              <div className="flex flex-wrap gap-2.5 pt-1">
+                {!viewer && (
+                  <input
+                    type="text"
+                    maxLength={32}
+                    placeholder="Nhập biệt danh của bạn (VD: Tuấn)"
+                    value={quickJoinName}
+                    onChange={(e) => setQuickJoinName(e.target.value)}
+                    className="min-w-[210px] flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs text-white outline-none focus:border-indigo-400"
+                  />
+                )}
+                {room.hasPassword && (
+                  <input
+                    type="password"
+                    maxLength={128}
+                    placeholder="Mật khẩu phòng"
+                    value={quickJoinPassword}
+                    onChange={(e) => setQuickJoinPassword(e.target.value)}
+                    className="min-w-[160px] rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs text-white outline-none focus:border-indigo-400"
+                  />
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {canJoinAsPlayer && (
+                <button
+                  type="button"
+                  disabled={isQuickJoining !== null}
+                  onClick={() => void handleQuickJoin(false, room.roomCode)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                >
+                  {isQuickJoining === 'play' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Gamepad2 className="h-3.5 w-3.5" />
+                  )}
+                  Vào thi đấu
+                </button>
+              )}
+
+              {room.allowSpectators && (
+                <button
+                  type="button"
+                  disabled={isQuickJoining !== null}
+                  onClick={() => void handleQuickJoin(true, room.roomCode)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500 px-4 py-2.5 text-xs font-extrabold text-white transition hover:bg-indigo-400 disabled:opacity-50"
+                >
+                  {isQuickJoining === 'watch' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5" />
+                  )}
+                  Vào xem trực tiếp (Khán giả)
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Khu vực Thi đấu & Trò chơi trực tiếp */}
       <TournamentArena
         snapshot={snapshot}
@@ -795,7 +935,12 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                             Bạn
                           </span>
                         )}
-                        {member.role !== 'spectator' && (
+                        {member.role === 'spectator' ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-300">
+                            <Eye className="h-3 w-3" />
+                            Đang xem
+                          </span>
+                        ) : (
                           <span
                             className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                               member.isReady

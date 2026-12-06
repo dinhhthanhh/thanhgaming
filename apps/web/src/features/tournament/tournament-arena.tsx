@@ -738,8 +738,10 @@ export function TournamentArena({
           {(activeStage.status === 'ready' || activeStage.status === 'draft') && (
             <div className="py-6 text-center text-sm text-slate-300">
               {isHostAdmin
-                ? 'Khi mọi người đã vào đủ và sẵn sàng, hãy bấm nút "Bắt đầu" màu xanh ở góc phải nhé!'
-                : 'Hãy bấm "Báo sẵn sàng!" ở trên và chờ Chủ phòng phát hiệu lệnh bắt đầu vòng đấu!'}
+                ? 'Khi đối thủ / người chơi đã vào đủ và sẵn sàng, hãy bấm nút "Bắt đầu" màu xanh ở góc phải nhé!'
+                : isSpectator
+                  ? 'Bạn đang ở chế độ Khán giả — bàn chơi trực tiếp sẽ tự động hiện lên ngay khi Chủ phòng bấm bắt đầu!'
+                  : 'Hãy bấm "Báo sẵn sàng!" ở trên và chờ Chủ phòng phát hiệu lệnh bắt đầu nhé!'}
             </div>
           )}
 

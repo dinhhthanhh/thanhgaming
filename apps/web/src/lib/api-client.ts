@@ -21,6 +21,8 @@ import {
   PlayerStageSessionResponseSchema,
   type ReadinessData,
   ReadinessResponseSchema,
+  type RegisterAccountRequest,
+  RegisterAccountResponseSchema,
   type RoomMemberPublic,
   RoomMemberMutationResponseSchema,
   RoomMembersPageResponseSchema,
@@ -202,6 +204,19 @@ export async function revokeCurrentSession(): Promise<void> {
     method: 'DELETE',
     skipAuthHeader: true,
   });
+}
+
+export async function registerHostAccount(input: RegisterAccountRequest): Promise<{
+  readonly registered: true;
+  readonly email: string;
+  readonly instantSignInReady: boolean;
+}> {
+  const envelope = await requestJson('/sessions/register', RegisterAccountResponseSchema, {
+    method: 'POST',
+    body: input,
+    skipAuthHeader: true,
+  });
+  return envelope.data;
 }
 
 export async function fetchSocketToken(): Promise<string> {

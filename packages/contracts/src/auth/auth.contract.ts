@@ -84,3 +84,27 @@ export const SocketTokenResponseSchema = createApiSuccessEnvelopeSchema(
   }),
 );
 export type SocketTokenResponse = z.infer<typeof SocketTokenResponseSchema>;
+
+export const RegisterAccountRequestSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .email('Địa chỉ email chưa đúng định dạng.')
+    .max(254, 'Email tối đa 254 ký tự.'),
+  password: z
+    .string()
+    .min(6, 'Mật khẩu cần ít nhất 6 ký tự.')
+    .max(128, 'Mật khẩu tối đa 128 ký tự.'),
+  displayName: DisplayNameSchema,
+});
+export type RegisterAccountRequest = z.infer<typeof RegisterAccountRequestSchema>;
+
+export const RegisterAccountResponseSchema = createApiSuccessEnvelopeSchema(
+  z.object({
+    registered: z.literal(true),
+    email: z.string().email(),
+    instantSignInReady: z.boolean(),
+  }),
+);
+export type RegisterAccountResponse = z.infer<typeof RegisterAccountResponseSchema>;

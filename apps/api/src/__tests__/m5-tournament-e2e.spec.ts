@@ -411,4 +411,68 @@ describe('M5 End-to-End Tournament Orchestration — Multi-Stage Elimination & H
     expect(finalSnap.body.data.tournament.status).toBe('completed');
     expect(finalSnap.body.data.tournament.winnerDisplayName).toBe('Host Minh');
   });
+
+  it('allows Spectators to join and watch a live Solo 1v1 Caro match even when 2/2 full and running', async () => {
+    const server = app.getHttpServer();
+
+    const roomRes = await request(server)
+      .post('/api/v1/rooms')
+      .set('Authorization', 'Bearer host-token')
+      .send({
+        playMode: 'head_to_head',
+        name: 'Solo Caro 1v1',
+        visibility: 'public',
+        maxPlayers: 2,
+        allowGuests: true,
+        allowSpectators: true,
+      })
+      .expect(201);
+
+    const roomCode: string = roomRes.body.data.roomCode;
+    const tournamentId: string = roomRes.body.data.tournamentId;
+
+    await request(server)
+      .post('/api/v1/rooms/join')
+      .send({ roomCode, displayName: 'Kỳ Thủ 2' })
+      .expect(200);
+
+    const caroVersionId = store.gameVersions.find((g) => g.game.gameKey === 'caro')!.id;
+    const stageRes = await request(server)
+      .post(`/api/v1/tournaments/${tournamentId}/stages`)
+      .set('Authorization', 'Bearer host-token')
+      .send({
+        name: 'Ván đấu — Cờ Caro 5 Ô',
+        gameVersionId: caroVersionId,
+        participantFormat: 'one_vs_one',
+      })
+      .expect(201);
+    const stageId: string = stageRes.body.data.id;
+
+    await request(server)
+      .post(`/api/v1/stages/${stageId}/start`)
+      .set('Authorization', 'Bearer host-token')
+      .send({})
+      .expect(200);
+
+    // Public room allows unauthenticated visitors to view live matches & leaderboard
+    const publicMatchesRes = await request(server)
+      .get(`/api/v1/stages/${stageId}/matches`)
+      .expect(200);
+    expect(publicMatchesRes.body.data).toHaveLength(1);
+
+    // A 3rd person trying to join as Player while running gets ROOM_CLOSED,
+    // while joining as Spectator (asSpectator: true) succeeds even while running & 2/2 full!
+    const latePlayerRes = await request(server)
+      .post('/api/v1/rooms/join')
+      .send({ roomCode, displayName: 'Người Muộn', asSpectator: false })
+      .expect(409);
+    expect(latePlayerRes.body.error.code).toBe('ROOM_CLOSED');
+
+    const spectatorJoinRes = await request(server)
+      .post('/api/v1/rooms/join')
+      .send({ roomCode, displayName: 'Khán Giả Vui Vẻ', asSpectator: true })
+      .expect(200);
+    expect(spectatorJoinRes.body.data.membership.role).toBe('spectator');
+    expect(spectatorJoinRes.body.data.room.activePlayers).toBe(2);
+  });
 });

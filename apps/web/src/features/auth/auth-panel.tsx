@@ -15,8 +15,15 @@ import {
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { type FormEvent, useEffect, useState } from 'react';
-import { ApiClientError, fetchMe, revokeCurrentSession, updateMyProfile } from '@/lib/api-client';
 import {
+  ApiClientError,
+  fetchMe,
+  registerHostAccount,
+  revokeCurrentSession,
+  updateMyProfile,
+} from '@/lib/api-client';
+import {
+  checkGoogleOAuthEnabled,
   getAccountUserEmail,
   signInWithGoogle,
   signInWithPassword,
@@ -47,7 +54,8 @@ export function AuthPanel({ isSupabaseConfigured }: AuthPanelProps) {
   const [accountEmail, setAccountEmail] = useState<string | null>(null);
   const [isLoadingIdentity, setIsLoadingIdentity] = useState(true);
 
-  const [authTab, setAuthTab] = useState<'signin' | 'signup'>('signin');
+  const [authTab, setAuthTab] = useState<'signin' | 'signup'>('signup');
+  const [googleEnabled, setGoogleEnabled] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [signupDisplayName, setSignupDisplayName] = useState('');
@@ -94,6 +102,10 @@ export function AuthPanel({ isSupabaseConfigured }: AuthPanelProps) {
         setIsLoadingIdentity(false);
       });
 
+    void checkGoogleOAuthEnabled().then((enabled) => {
+      setGoogleEnabled(enabled);
+    });
+
     const unsubscribe = subscribeAuthChanges(() => {
       void fetchCurrentIdentityBundle()
         .then((bundle) => {
@@ -135,16 +147,39 @@ export function AuthPanel({ isSupabaseConfigured }: AuthPanelProps) {
           });
           return;
         }
-        const result = await signUpWithPassword(trimmedEmail, password, parsedName.data);
-        if (result.requiresEmailConfirmation) {
+        const reg = await registerHostAccount({
+          email: trimmedEmail,
+          password,
+          displayName: parsedName.data,
+        }).catch(async (regErr: unknown) => {
+          if (regErr instanceof ApiClientError && regErr.status === 409) {
+            throw regErr;
+          }
+          // Fallback to browser signUp if backend admin endpoint is unavailable
+          const fallback = await signUpWithPassword(trimmedEmail, password, parsedName.data);
+          return {
+            registered: true as const,
+            email: trimmedEmail,
+            instantSignInReady: !fallback.requiresEmailConfirmation,
+          };
+        });
+
+        if (reg.instantSignInReady) {
+          await signInWithPassword(trimmedEmail, password);
+          await refreshIdentity();
+          setFeedback({
+            kind: 'success',
+            message: 'Tạo tài khoản và đăng nhập thành công! Bạn có thể mở phòng ngay bây giờ.',
+          });
+          if (rawNext && rawNext.startsWith('/')) {
+            router.push(nextPath);
+          }
+        } else {
           setFeedback({
             kind: 'success',
             message:
               'Đăng ký thành công! Bạn hãy mở hộp thư email và bấm link xác nhận để hoàn tất nhé.',
           });
-        } else {
-          await refreshIdentity();
-          setFeedback({ kind: 'success', message: 'Tạo tài khoản thành công!' });
         }
       }
       setPassword('');
@@ -399,7 +434,10 @@ export function AuthPanel({ isSupabaseConfigured }: AuthPanelProps) {
             </div>
           ) : (
             <div className="mt-5 grid gap-6 lg:grid-cols-12">
-              <form onSubmit={(e) => void handleAuthSubmit(e)} className="space-y-4 lg:col-span-7">
+              <form
+                onSubmit={(e) => void handleAuthSubmit(e)}
+                className={`space-y-4 ${googleEnabled ? 'lg:col-span-7' : 'lg:col-span-12 max-w-xl'}`}
+              >
                 {authTab === 'signup' && (
                   <div>
                     <label
@@ -467,28 +505,30 @@ export function AuthPanel({ isSupabaseConfigured }: AuthPanelProps) {
                 </button>
               </form>
 
-              <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-950/60 p-5 lg:col-span-5">
-                <div className="space-y-3">
-                  <p className="text-xs font-semibold text-slate-300">Hoặc đăng nhập 1 chạm</p>
-                  <p className="text-xs leading-relaxed text-slate-400">
-                    Dùng tài khoản Google để vào nhanh không cần nhớ thêm mật khẩu.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => void handleGoogleLogin()}
-                    disabled={isSubmittingAuth}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:border-slate-600 hover:bg-slate-800 disabled:opacity-50"
-                  >
-                    <Globe className="h-4 w-4 text-indigo-300" />
-                    Tiếp tục bằng Google
-                  </button>
-                </div>
+              {googleEnabled && (
+                <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-950/60 p-5 lg:col-span-5">
+                  <div className="space-y-3">
+                    <p className="text-xs font-semibold text-slate-300">Hoặc đăng nhập 1 chạm</p>
+                    <p className="text-xs leading-relaxed text-slate-400">
+                      Dùng tài khoản Google để vào nhanh không cần nhớ thêm mật khẩu.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void handleGoogleLogin()}
+                      disabled={isSubmittingAuth}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:border-slate-600 hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      <Globe className="h-4 w-4 text-indigo-300" />
+                      Tiếp tục bằng Google
+                    </button>
+                  </div>
 
-                <p className="mt-4 text-[11px] leading-relaxed text-slate-500">
-                  Thông tin tài khoản được bảo mật an toàn, không hiển thị email ra ngoài phòng
-                  chơi.
-                </p>
-              </div>
+                  <p className="mt-4 text-[11px] leading-relaxed text-slate-500">
+                    Thông tin tài khoản được bảo mật an toàn, không hiển thị email ra ngoài phòng
+                    chơi.
+                  </p>
+                </div>
+              )}
             </div>
           )}
         </section>

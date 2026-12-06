@@ -33,12 +33,14 @@ import {
   type RequestWithContext,
 } from '../../common/http/request-context.js';
 import { CurrentActor, RequireAuthGuard } from '../auth/auth.guard.js';
+import { AuthService } from '../auth/auth.service.js';
 import { TournamentsService } from './tournaments.service.js';
 
 @Controller()
 export class TournamentsController {
   constructor(
     @Inject(TournamentsService) private readonly tournamentsService: TournamentsService,
+    @Inject(AuthService) private readonly authService: AuthService,
   ) {}
 
   @Post('tournaments/:tournamentId/stages')
@@ -97,12 +99,12 @@ export class TournamentsController {
   }
 
   @Get('stages/:stageId/matches')
-  @UseGuards(RequireAuthGuard)
   async listMatches(
     @Param('stageId') stageId: string,
     @Req() req: RequestWithContext,
   ): Promise<StageMatchesResponse> {
-    const matches = await this.tournamentsService.listStageMatches(stageId);
+    const viewer = await this.authService.resolveOptionalActor(req);
+    const matches = await this.tournamentsService.listStageMatches(stageId, viewer);
     return { data: matches, meta: { requestId: getOrCreateRequestId(req) } };
   }
 
@@ -169,12 +171,12 @@ export class TournamentsController {
   }
 
   @Get('stages/:stageId/leaderboard')
-  @UseGuards(RequireAuthGuard)
   async getLeaderboard(
     @Param('stageId') stageId: string,
     @Req() req: RequestWithContext,
   ): Promise<StageLeaderboardResponse> {
-    const board = await this.tournamentsService.getStageLeaderboard(stageId);
+    const viewer = await this.authService.resolveOptionalActor(req);
+    const board = await this.tournamentsService.getStageLeaderboard(stageId, viewer);
     return { data: board, meta: { requestId: getOrCreateRequestId(req) } };
   }
 }

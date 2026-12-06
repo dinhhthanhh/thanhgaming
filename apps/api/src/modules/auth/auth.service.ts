@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
-import type { PlatformRole, PlayerIdentity, UpdateProfileRequest } from '@thanhgaming/contracts';
+import type {
+  PlatformRole,
+  PlayerIdentity,
+  RegisterAccountRequest,
+  UpdateProfileRequest,
+} from '@thanhgaming/contracts';
 import type { Response } from 'express';
 import { DomainException } from '../../common/errors/domain.exception.js';
 import {
@@ -9,6 +14,8 @@ import {
   type RequestWithContext,
   parseCookieHeader,
 } from '../../common/http/request-context.js';
+import { RateLimiterService } from '../../common/security/rate-limiter.service.js';
+import { API_ENV_CONFIG, type ApiEnvConfig } from '../../config/env.config.js';
 import { PrismaService } from '../../database/prisma.module.js';
 import { GUEST_COOKIE_NAME, TokenService } from './token.service.js';
 
@@ -40,7 +47,121 @@ export class AuthService {
   constructor(
     @Inject(PrismaService) private readonly prismaService: PrismaService,
     @Inject(TokenService) private readonly tokenService: TokenService,
+    @Inject(RateLimiterService) private readonly rateLimiter: RateLimiterService,
+    @Inject(API_ENV_CONFIG) private readonly envConfig: ApiEnvConfig,
   ) {}
+
+  async registerHostAccount(
+    input: RegisterAccountRequest,
+    clientIp: string,
+  ): Promise<{
+    readonly registered: true;
+    readonly email: string;
+    readonly instantSignInReady: boolean;
+  }> {
+    this.rateLimiter.consumeOrThrow(
+      `auth:register:ip:${clientIp}`,
+      6,
+      10 * 60_000,
+      'Bạn thao tác đăng ký quá nhanh, vui lòng thử lại sau ít phút.',
+    );
+
+    const supabaseUrl = this.envConfig.supabaseUrl;
+    const secretKey = this.envConfig.supabaseSecretKey;
+    const publishableKey = this.envConfig.supabasePublishableKey;
+
+    if (!supabaseUrl || (!secretKey && !publishableKey)) {
+      throw new DomainException(
+        'INTERNAL_ERROR',
+        'Dịch vụ tài khoản hiện chưa được cấu hình đầy đủ.',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
+
+    if (secretKey) {
+      const response = await fetch(`${supabaseUrl}/auth/v1/admin/users`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: secretKey,
+        },
+        body: JSON.stringify({
+          email: input.email,
+          password: input.password,
+          email_confirm: true,
+          user_metadata: {
+            display_name: input.displayName,
+          },
+        }),
+      });
+
+      if (!response.ok) {
+        const errBody = (await response.json().catch(() => ({}))) as {
+          readonly msg?: string;
+          readonly message?: string;
+          readonly error_code?: string;
+        };
+        const rawMsg = (errBody.msg ?? errBody.message ?? '').toLowerCase();
+        if (
+          response.status === 422 ||
+          errBody.error_code === 'email_exists' ||
+          rawMsg.includes('already')
+        ) {
+          throw new DomainException(
+            'VALIDATION_ERROR',
+            'Email này đã được đăng ký trước đó — bạn hãy chuyển sang mục Đăng nhập nhé!',
+            HttpStatus.CONFLICT,
+          );
+        }
+        throw new DomainException(
+          'VALIDATION_ERROR',
+          'Không thể tạo tài khoản với thông tin này, bạn kiểm tra lại email/mật khẩu nhé.',
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+
+      const createdUser = (await response.json()) as { readonly id?: string };
+      if (createdUser.id) {
+        await this.findOrCreateAccountPlayer(createdUser.id, input.displayName, null);
+      }
+
+      return {
+        registered: true,
+        email: input.email,
+        instantSignInReady: true,
+      };
+    }
+
+    // Fallback when only publishable key is present
+    const signupRes = await fetch(`${supabaseUrl}/auth/v1/signup`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: publishableKey!,
+      },
+      body: JSON.stringify({
+        email: input.email,
+        password: input.password,
+        data: {
+          display_name: input.displayName,
+        },
+      }),
+    });
+
+    if (!signupRes.ok) {
+      throw new DomainException(
+        'VALIDATION_ERROR',
+        'Không thể đăng ký tài khoản lúc này, vui lòng kiểm tra lại email hoặc thử đăng nhập.',
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+
+    return {
+      registered: true,
+      email: input.email,
+      instantSignInReady: false,
+    };
+  }
 
   async resolveOptionalActor(req: RequestWithContext): Promise<AuthenticatedActor | null> {
     if (req.actor) {

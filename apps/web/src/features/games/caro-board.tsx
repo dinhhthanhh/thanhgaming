@@ -1,7 +1,7 @@
 'use client';
 
 import type { CaroPublicState, MatchView, SocketAck } from '@thanhgaming/contracts';
-import { Loader2, Swords, Trophy } from 'lucide-react';
+import { Eye, Loader2, Swords, Trophy } from 'lucide-react';
 import { useState } from 'react';
 import type { Socket } from 'socket.io-client';
 import { ApiClientError, submitMatchActionHttp } from '@/lib/api-client';
@@ -136,9 +136,17 @@ export function CaroBoard({ match, viewerId, socket, onMatchUpdated }: CaroBoard
             Đến lượt bạn ({mySide?.sideNo === 1 ? 'Quân X' : 'Quân O'}) — Chạm vào ô trống để đánh!
           </span>
         ) : mySide ? (
-          <span className="text-slate-400">Đang chờ đối thủ suy nghĩ...</span>
+          <span className="text-slate-400">
+            Đang chờ đối thủ đi nước thứ #{state.moveCount + 1}...
+          </span>
         ) : (
-          <span className="text-indigo-300">Đang xem trực tiếp ván cờ</span>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/15 px-3.5 py-1 text-indigo-200">
+            <Eye className="h-3.5 w-3.5 text-indigo-300" />
+            Đang xem trực tiếp · Nước #{state.moveCount} · Tới lượt{' '}
+            {state.activeSide === 1
+              ? `${side1?.displayName ?? 'Người chơi 1'} (X)`
+              : `${side2?.displayName ?? 'Người chơi 2'} (O)`}
+          </span>
         )}
       </div>
 

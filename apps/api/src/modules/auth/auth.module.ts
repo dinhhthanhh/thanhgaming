@@ -16,6 +16,8 @@ import {
 } from '@nestjs/common';
 import {
   type MeResponse,
+  RegisterAccountRequestSchema,
+  type RegisterAccountResponse,
   type SessionRevokedResponse,
   type SocketTokenResponse,
   UpdateProfileRequestSchema,
@@ -24,6 +26,7 @@ import type { Response } from 'express';
 import { parseWithSchema } from '../../common/errors/domain.exception.js';
 import {
   type AuthenticatedActor,
+  getClientIp,
   getOrCreateRequestId,
   type RequestWithContext,
 } from '../../common/http/request-context.js';
@@ -67,6 +70,19 @@ export class AuthController {
     await this.authService.revokeCurrentSession(req, res);
     return {
       data: { revoked: true },
+      meta: { requestId: getOrCreateRequestId(req) },
+    };
+  }
+
+  @Post('sessions/register')
+  async registerAccount(
+    @Body() body: unknown,
+    @Req() req: RequestWithContext,
+  ): Promise<RegisterAccountResponse> {
+    const input = parseWithSchema(RegisterAccountRequestSchema, body);
+    const created = await this.authService.registerHostAccount(input, getClientIp(req));
+    return {
+      data: created,
       meta: { requestId: getOrCreateRequestId(req) },
     };
   }

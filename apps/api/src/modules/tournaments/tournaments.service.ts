@@ -42,6 +42,12 @@ function asRecord(val: unknown): Record<string, unknown> {
     : {};
 }
 
+function isPlatformAdmin(actor: AuthenticatedActor | null | undefined): boolean {
+  return Boolean(
+    actor && (actor.platformRoles.includes('admin') || actor.platformRoles.includes('super_admin')),
+  );
+}
+
 @Injectable()
 export class TournamentsService implements OnModuleDestroy {
   private readonly leaderboardTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -535,8 +541,62 @@ export class TournamentsService implements OnModuleDestroy {
     }
   }
 
-  async listStageMatches(stageId: string): Promise<MatchView[]> {
+  private async assertCanViewStage(
+    stageId: string,
+    viewer?: AuthenticatedActor | null,
+  ): Promise<void> {
     assertUuid(stageId);
+    if (viewer === undefined) {
+      return;
+    }
+
+    const stage = await this.prismaService.db.tournamentStage.findUnique({
+      where: { id: stageId },
+      select: {
+        id: true,
+        tournament: {
+          select: {
+            room: {
+              select: { id: true, visibility: true },
+            },
+          },
+        },
+      },
+    });
+
+    if (!stage) {
+      throw new DomainException('NOT_FOUND', 'Không tìm thấy vòng đấu.', HttpStatus.NOT_FOUND);
+    }
+
+    const room = stage.tournament.room;
+    if (room.visibility === 'public' || isPlatformAdmin(viewer)) {
+      return;
+    }
+
+    if (!viewer) {
+      throw new DomainException('ROOM_NOT_FOUND', 'Không tìm thấy phòng.', HttpStatus.NOT_FOUND);
+    }
+
+    const member = await this.prismaService.db.roomMember.findUnique({
+      where: {
+        roomId_playerId: {
+          roomId: room.id,
+          playerId: viewer.player.id,
+        },
+      },
+      select: { status: true },
+    });
+
+    if (member?.status !== 'active') {
+      throw new DomainException('ROOM_NOT_FOUND', 'Không tìm thấy phòng.', HttpStatus.NOT_FOUND);
+    }
+  }
+
+  async listStageMatches(
+    stageId: string,
+    viewer?: AuthenticatedActor | null,
+  ): Promise<MatchView[]> {
+    await this.assertCanViewStage(stageId, viewer);
 
     const matches = await this.prismaService.db.match.findMany({
       where: { stageId },
@@ -1189,8 +1249,11 @@ export class TournamentsService implements OnModuleDestroy {
     this.leaderboardTimers.set(stageId, timer);
   }
 
-  async getStageLeaderboard(stageId: string): Promise<StageLeaderboardView> {
-    assertUuid(stageId);
+  async getStageLeaderboard(
+    stageId: string,
+    viewer?: AuthenticatedActor | null,
+  ): Promise<StageLeaderboardView> {
+    await this.assertCanViewStage(stageId, viewer);
 
     const stage = await this.prismaService.db.tournamentStage.findUnique({
       where: { id: stageId },

@@ -84,6 +84,7 @@ export interface ApiEnvConfig {
   readonly isDatabaseConfigured: boolean;
   readonly supabaseUrl: string | undefined;
   readonly supabasePublishableKey: string | undefined;
+  readonly supabaseSecretKey: string | undefined;
   readonly hasSupabaseSecretKey: boolean;
   readonly supabaseJwksUrl: string | undefined;
   readonly supabaseJwtIssuer: string | undefined;
@@ -172,6 +173,7 @@ export function validateApiEnv(rawEnv: Record<string, unknown>): ApiEnvConfig {
     isDatabaseConfigured: Boolean(databaseUrl),
     supabaseUrl,
     supabasePublishableKey: cleanValue(rawEnv['SUPABASE_PUBLISHABLE_KEY']),
+    supabaseSecretKey: cleanValue(rawEnv['SUPABASE_SECRET_KEY']),
     hasSupabaseSecretKey: Boolean(cleanValue(rawEnv['SUPABASE_SECRET_KEY'])),
     supabaseJwksUrl,
     supabaseJwtIssuer,

@@ -24,8 +24,12 @@
 |---|---|---|---|
 | GET | `/play-modes` | Public | Three creation modes and metadata |
 | GET | `/games?playMode=...` | Public | Filtered game catalog |
+| POST | `/sessions/register` | Public (rate-limited) | Register confirmed Host account via Supabase Auth |
+| POST | `/sessions/socket-token` | Guest/account | Issue short-lived WebSocket handshake ticket |
 | POST | `/rooms` | Account | Create room; `playMode` required |
-| POST | `/rooms/join` | Guest/account | Join by code and optional password |
+| POST | `/rooms/join` | Guest/account | Join as player (`waiting`) or spectator (`waiting`/`running`/`finished`) |
+| GET | `/stages/:id/matches` | Public room / Member | Public match states for players and spectators |
+| GET | `/stages/:id/leaderboard` | Public room / Member | Live or finalized stage leaderboard |
 | POST | `/rooms/:id/tournament` | Host | Create or return the room's tournament |
 | POST | `/tournaments/:id/stages` | Host | Add compatible stage |
 | POST | `/matches/:id/actions` | Match player | Optional HTTP fallback for an authoritative match action |

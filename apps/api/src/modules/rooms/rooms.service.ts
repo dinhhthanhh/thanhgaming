@@ -262,10 +262,10 @@ export class RoomsService {
         throw new DomainException('ROOM_NOT_FOUND', 'Không tìm thấy phòng.', HttpStatus.NOT_FOUND);
       }
 
-      if (lockedRoom.status !== 'waiting') {
+      if (lockedRoom.status === 'cancelled' || lockedRoom.status === 'expired') {
         throw new DomainException(
           'ROOM_CLOSED',
-          'Phòng hiện không mở nhận người tham gia mới.',
+          'Phòng chơi này đã kết thúc hoặc đã đóng.',
           HttpStatus.CONFLICT,
         );
       }
@@ -273,7 +273,7 @@ export class RoomsService {
       if (input.asSpectator && !lockedRoom.allow_spectators) {
         throw new DomainException(
           'ROLE_FORBIDDEN',
-          'Phòng này không cho phép chế độ khán giả.',
+          'Phòng này không bật chế độ Khán giả vào xem.',
           HttpStatus.FORBIDDEN,
         );
       }
@@ -313,14 +313,14 @@ export class RoomsService {
         if (!lockedRoom.allow_guests) {
           throw new DomainException(
             'ROLE_FORBIDDEN',
-            'Phòng này không cho phép khách mời (Guest), vui lòng đăng nhập.',
+            'Phòng này yêu cầu đăng nhập tài khoản để vào.',
             HttpStatus.FORBIDDEN,
           );
         }
         if (!input.displayName) {
           throw new DomainException(
             'VALIDATION_ERROR',
-            'Vui lòng nhập tên hiển thị để tham gia với tư cách Guest.',
+            'Bạn hãy nhập biệt danh trước khi vào phòng nhé.',
             HttpStatus.BAD_REQUEST,
             { fields: { displayName: 'Tên hiển thị là bắt buộc.' } },
           );
@@ -345,17 +345,19 @@ export class RoomsService {
       if (existingMember?.status === 'banned') {
         throw new DomainException(
           'ROLE_FORBIDDEN',
-          'Bạn đã bị cấm tham gia phòng này.',
+          'Bạn đã bị chặn khỏi phòng chơi này.',
           HttpStatus.FORBIDDEN,
         );
       }
 
-      const targetRole: RoomMemberRole =
-        existingMember?.status === 'active'
-          ? existingMember.role
-          : input.asSpectator
-            ? 'spectator'
-            : 'player';
+      const isAlreadyCompetitor =
+        existingMember?.status === 'active' && existingMember.role !== 'spectator';
+
+      const targetRole: RoomMemberRole = isAlreadyCompetitor
+        ? existingMember.role
+        : input.asSpectator
+          ? 'spectator'
+          : 'player';
 
       const currentActivePlayers = await tx.roomMember.count({
         where: {
@@ -365,14 +367,23 @@ export class RoomsService {
         },
       });
 
-      const isAlreadyCounted =
-        existingMember?.status === 'active' && existingMember.role !== 'spectator';
+      if (!isAlreadyCompetitor && targetRole !== 'spectator') {
+        if (lockedRoom.status !== 'waiting') {
+          throw new DomainException(
+            'ROOM_CLOSED',
+            lockedRoom.allow_spectators
+              ? 'Trận đấu đã bắt đầu — bạn hãy chọn "Vào xem cổ vũ" để xem trực tiếp nhé!'
+              : 'Trận đấu đã bắt đầu nên không nhận thêm người chơi mới.',
+            HttpStatus.CONFLICT,
+          );
+        }
 
-      if (!isAlreadyCounted && targetRole !== 'spectator') {
         if (currentActivePlayers >= lockedRoom.max_players) {
           throw new DomainException(
             'ROOM_FULL',
-            'Phòng đã đủ số lượng người chơi tối đa.',
+            lockedRoom.allow_spectators
+              ? 'Phòng đã đủ người thi đấu — bạn vẫn có thể chọn "Vào xem cổ vũ" để xem trực tiếp nhé!'
+              : 'Phòng đã đủ số lượng người chơi tối đa.',
             HttpStatus.CONFLICT,
           );
         }
@@ -403,7 +414,7 @@ export class RoomsService {
       });
 
       const finalActivePlayers =
-        !isAlreadyCounted && targetRole !== 'spectator'
+        !isAlreadyCompetitor && targetRole !== 'spectator'
           ? currentActivePlayers + 1
           : currentActivePlayers;
 
