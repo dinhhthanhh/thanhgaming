@@ -23,6 +23,8 @@ import {
   type RoomMembersPageResponse,
   RoomMembersQuerySchema,
   type RoomResponse,
+  type RoomSnapshotResponse,
+  SetReadyRequestSchema,
   UpdateMemberRoleRequestSchema,
 } from '@thanhgaming/contracts';
 import type { Response } from 'express';
@@ -99,6 +101,32 @@ export class RoomsController {
     const viewer = await this.authService.resolveOptionalActor(req);
     const room = await this.roomsService.getRoomSummary(roomId, viewer);
     return { data: room, meta: { requestId } };
+  }
+
+  @Get(':roomId/snapshot')
+  async getRoomSnapshot(
+    @Param('roomId') roomId: string,
+    @Req() req: RequestWithContext,
+  ): Promise<RoomSnapshotResponse> {
+    const requestId = getOrCreateRequestId(req);
+    const viewer = await this.authService.resolveOptionalActor(req);
+    const snapshot = await this.roomsService.getRoomSnapshot({ roomId }, viewer);
+    return { data: snapshot, meta: { requestId } };
+  }
+
+  @Post(':roomId/ready')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(RequireAuthGuard)
+  async setReady(
+    @Param('roomId') roomId: string,
+    @CurrentActor() actor: AuthenticatedActor,
+    @Body() body: unknown,
+    @Req() req: RequestWithContext,
+  ): Promise<RoomMemberMutationResponse> {
+    const requestId = getOrCreateRequestId(req);
+    const input = parseWithSchema(SetReadyRequestSchema, body);
+    const updated = await this.roomsService.setMemberReady(roomId, actor, input.ready);
+    return { data: updated, meta: { requestId } };
   }
 
   @Get(':roomId/members')

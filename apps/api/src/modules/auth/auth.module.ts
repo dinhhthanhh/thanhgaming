@@ -4,9 +4,12 @@ import {
   Delete,
   Get,
   Global,
+  HttpCode,
+  HttpStatus,
   Inject,
   Module,
   Patch,
+  Post,
   Req,
   Res,
   UseGuards,
@@ -14,6 +17,7 @@ import {
 import {
   type MeResponse,
   type SessionRevokedResponse,
+  type SocketTokenResponse,
   UpdateProfileRequestSchema,
 } from '@thanhgaming/contracts';
 import type { Response } from 'express';
@@ -25,7 +29,7 @@ import {
 } from '../../common/http/request-context.js';
 import { CurrentActor, RequireAccountGuard, RequireAuthGuard } from './auth.guard.js';
 import { AuthService } from './auth.service.js';
-import { TokenService } from './token.service.js';
+import { SOCKET_TICKET_TTL_SECONDS, TokenService } from './token.service.js';
 
 @Controller()
 export class AuthController {
@@ -63,6 +67,23 @@ export class AuthController {
     await this.authService.revokeCurrentSession(req, res);
     return {
       data: { revoked: true },
+      meta: { requestId: getOrCreateRequestId(req) },
+    };
+  }
+
+  @Post('sessions/socket-token')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(RequireAuthGuard)
+  async createSocketToken(
+    @CurrentActor() actor: AuthenticatedActor,
+    @Req() req: RequestWithContext,
+  ): Promise<SocketTokenResponse> {
+    const token = await this.authService.issueSocketToken(actor);
+    return {
+      data: {
+        token,
+        expiresInSeconds: SOCKET_TICKET_TTL_SECONDS,
+      },
       meta: { requestId: getOrCreateRequestId(req) },
     };
   }

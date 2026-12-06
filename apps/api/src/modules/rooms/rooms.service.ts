@@ -8,7 +8,10 @@ import type {
   PlayerIdentity,
   RoomMemberPublic,
   RoomMembersQuery,
+  RoomSnapshot,
   RoomSummary,
+  StageBrief,
+  TournamentBrief,
 } from '@thanhgaming/contracts';
 import { DomainException } from '../../common/errors/domain.exception.js';
 import type { AuthenticatedActor } from '../../common/http/request-context.js';
@@ -17,6 +20,7 @@ import { RateLimiterService } from '../../common/security/rate-limiter.service.j
 import { PrismaService } from '../../database/prisma.module.js';
 import { AuditService } from '../audit/audit.module.js';
 import { AuthService } from '../auth/auth.service.js';
+import { RealtimeEventsBus } from '../realtime/realtime-bus.service.js';
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_CODE_LENGTH = 8;
@@ -71,6 +75,7 @@ export class RoomsService {
     @Inject(RateLimiterService) private readonly rateLimiter: RateLimiterService,
     @Inject(AuthService) private readonly authService: AuthService,
     @Inject(AuditService) private readonly auditService: AuditService,
+    @Inject(RealtimeEventsBus) private readonly realtimeBus: RealtimeEventsBus,
   ) {}
 
   async createRoom(
@@ -243,7 +248,7 @@ export class RoomsService {
       }
     }
 
-    return this.prismaService.db.$transaction(async (tx) => {
+    const joinedResult = await this.prismaService.db.$transaction(async (tx) => {
       const lockedRows = await tx.$queryRaw<LockedRoomRow[]>`
         SELECT id, room_code, name, description, visibility, password_hash,
                owner_player_id, play_mode, status, max_players,
@@ -436,6 +441,13 @@ export class RoomsService {
         },
       };
     });
+
+    this.realtimeBus.emitToRoom(
+      joinedResult.room.id,
+      'room:member:joined',
+      joinedResult.membership,
+    );
+    return joinedResult;
   }
 
   async getRoomSummary(roomId: string, viewer: AuthenticatedActor | null): Promise<RoomSummary> {
@@ -565,7 +577,7 @@ export class RoomsService {
       data: { status: 'left', isReady: false, leftAt: new Date() },
     });
 
-    return {
+    const leftMember: RoomMemberPublic = {
       memberId: updated.id,
       playerId: membership.player.id,
       displayName: membership.player.displayName,
@@ -576,6 +588,14 @@ export class RoomsService {
       isReady: updated.isReady,
       joinedAt: updated.joinedAt.toISOString(),
     };
+
+    this.realtimeBus.emitToRoom(roomId, 'room:member:left', {
+      roomId,
+      playerId: actor.player.id,
+      reason: 'left',
+    });
+
+    return leftMember;
   }
 
   async closeRoom(
@@ -637,7 +657,12 @@ export class RoomsService {
       );
     });
 
-    return this.getRoomSummary(room.id, actor);
+    const closedSummary = await this.getRoomSummary(room.id, actor);
+    this.realtimeBus.emitToRoom(room.id, 'tournament:updated', {
+      roomId: room.id,
+      status: 'cancelled',
+    });
+    return closedSummary;
   }
 
   async moderateMember(params: {
@@ -652,7 +677,7 @@ export class RoomsService {
     assertValidUuid(roomId, 'ROOM_NOT_FOUND');
     assertValidUuid(targetPlayerId, 'MEMBER_NOT_FOUND');
 
-    return this.prismaService.db.$transaction(async (tx) => {
+    const moderated = await this.prismaService.db.$transaction(async (tx) => {
       const [room, actorMember, targetMember] = await Promise.all([
         tx.room.findUnique({ where: { id: roomId }, select: { id: true, ownerPlayerId: true } }),
         tx.roomMember.findUnique({
@@ -753,6 +778,13 @@ export class RoomsService {
         joinedAt: updated.joinedAt.toISOString(),
       };
     });
+
+    this.realtimeBus.emitToRoom(roomId, 'room:member:left', {
+      roomId,
+      playerId: targetPlayerId,
+      reason: action === 'ban' ? 'banned' : 'kicked',
+    });
+    return moderated;
   }
 
   async updateMemberRole(params: {
@@ -766,7 +798,7 @@ export class RoomsService {
     assertValidUuid(roomId, 'ROOM_NOT_FOUND');
     assertValidUuid(targetPlayerId, 'MEMBER_NOT_FOUND');
 
-    return this.prismaService.db.$transaction(async (tx) => {
+    const roleUpdated = await this.prismaService.db.$transaction(async (tx) => {
       const [room, targetMember] = await Promise.all([
         tx.room.findUnique({ where: { id: roomId }, select: { id: true, ownerPlayerId: true } }),
         tx.roomMember.findUnique({
@@ -849,5 +881,174 @@ export class RoomsService {
         joinedAt: updated.joinedAt.toISOString(),
       };
     });
+
+    this.realtimeBus.emitToRoom(roomId, 'room:member:updated', roleUpdated);
+    return roleUpdated;
+  }
+
+  async setMemberReady(
+    roomId: string,
+    actor: AuthenticatedActor,
+    ready: boolean,
+  ): Promise<RoomMemberPublic> {
+    assertValidUuid(roomId, 'ROOM_NOT_FOUND');
+
+    const [room, membership] = await Promise.all([
+      this.prismaService.db.room.findUnique({
+        where: { id: roomId },
+        select: { id: true, status: true },
+      }),
+      this.prismaService.db.roomMember.findUnique({
+        where: { roomId_playerId: { roomId, playerId: actor.player.id } },
+        include: {
+          player: { select: { id: true, displayName: true, avatarUrl: true, authUserId: true } },
+        },
+      }),
+    ]);
+
+    if (!room) {
+      throw new DomainException('ROOM_NOT_FOUND', 'Không tìm thấy phòng.', HttpStatus.NOT_FOUND);
+    }
+    if (room.status === 'cancelled' || room.status === 'finished' || room.status === 'expired') {
+      throw new DomainException('ROOM_CLOSED', 'Phòng đã đóng.', HttpStatus.CONFLICT);
+    }
+    if (!membership || membership.status !== 'active') {
+      throw new DomainException(
+        'MEMBER_NOT_FOUND',
+        'Bạn hiện không ở trong phòng này.',
+        HttpStatus.NOT_FOUND,
+      );
+    }
+    if (membership.role === 'spectator') {
+      throw new DomainException(
+        'ROLE_FORBIDDEN',
+        'Khán giả không tham gia điểm danh sẵn sàng thi đấu.',
+        HttpStatus.FORBIDDEN,
+      );
+    }
+
+    const updated = await this.prismaService.db.roomMember.update({
+      where: { id: membership.id },
+      data: { isReady: ready },
+    });
+
+    const memberPublic: RoomMemberPublic = {
+      memberId: updated.id,
+      playerId: membership.player.id,
+      displayName: membership.player.displayName,
+      avatarUrl: membership.player.avatarUrl,
+      isGuest: membership.player.authUserId === null,
+      role: updated.role,
+      status: updated.status,
+      isReady: updated.isReady,
+      joinedAt: updated.joinedAt.toISOString(),
+    };
+
+    this.realtimeBus.emitToRoom(roomId, 'room:member:updated', memberPublic);
+    return memberPublic;
+  }
+
+  async getRoomSnapshot(
+    target: { readonly roomId?: string; readonly roomCode?: string },
+    viewer: AuthenticatedActor | null,
+  ): Promise<RoomSnapshot> {
+    let resolvedRoomId = target.roomId;
+    if (!resolvedRoomId && target.roomCode) {
+      const byCode = await this.prismaService.db.room.findUnique({
+        where: { roomCode: target.roomCode },
+        select: { id: true },
+      });
+      if (!byCode) {
+        throw new DomainException('ROOM_NOT_FOUND', 'Không tìm thấy phòng.', HttpStatus.NOT_FOUND);
+      }
+      resolvedRoomId = byCode.id;
+    }
+
+    if (!resolvedRoomId) {
+      throw new DomainException('ROOM_NOT_FOUND', 'Không tìm thấy phòng.', HttpStatus.NOT_FOUND);
+    }
+
+    const roomSummary = await this.getRoomSummary(resolvedRoomId, viewer);
+
+    const [membersPage, tournamentRow] = await Promise.all([
+      this.listRoomMembers(resolvedRoomId, viewer, { limit: 100 }),
+      this.prismaService.db.tournament.findUnique({
+        where: { roomId: resolvedRoomId },
+        include: {
+          stages: {
+            orderBy: { stageNumber: 'asc' },
+            include: {
+              gameVersion: {
+                include: {
+                  game: { select: { gameKey: true, name: true } },
+                },
+              },
+            },
+          },
+          participants: {
+            where: { finalRank: 1 },
+            take: 1,
+            include: { player: { select: { id: true, displayName: true } } },
+          },
+        },
+      }),
+    ]);
+
+    let tournamentBrief: TournamentBrief | null = null;
+    let currentStage: StageBrief | null = null;
+
+    if (tournamentRow) {
+      const stages: StageBrief[] = tournamentRow.stages.map((s) => ({
+        id: s.id,
+        stageNumber: s.stageNumber,
+        name: s.name,
+        stageType: s.stageType,
+        participantFormat: s.participantFormat,
+        status: s.status,
+        gameVersionId: s.gameVersionId,
+        gameKey: s.gameVersion.game.gameKey,
+        gameName: s.gameVersion.game.name,
+        gameVersion: s.gameVersion.version,
+        durationSeconds: s.durationSeconds,
+        maxAttempts: s.maxAttempts,
+        scheduledStartAt: s.scheduledStartAt ? s.scheduledStartAt.toISOString() : null,
+        startedAt: s.startedAt ? s.startedAt.toISOString() : null,
+        deadlineAt: s.deadlineAt ? s.deadlineAt.toISOString() : null,
+        completedAt: s.completedAt ? s.completedAt.toISOString() : null,
+      }));
+
+      currentStage =
+        stages.find(
+          (s) =>
+            s.status === 'countdown' ||
+            s.status === 'running' ||
+            s.status === 'paused' ||
+            s.status === 'closing',
+        ) ??
+        stages.find((s) => s.status === 'ready' || s.status === 'draft') ??
+        stages[stages.length - 1] ??
+        null;
+
+      const champion = tournamentRow.participants[0]?.player ?? null;
+      tournamentBrief = {
+        id: tournamentRow.id,
+        title: tournamentRow.title,
+        playMode: tournamentRow.playMode,
+        status: tournamentRow.status,
+        currentStageNumber: currentStage?.stageNumber ?? null,
+        winnerPlayerId: champion?.id ?? null,
+        winnerDisplayName: champion?.displayName ?? null,
+        stages,
+      };
+    }
+
+    return {
+      room: roomSummary,
+      members: membersPage.items,
+      onlinePlayerIds: this.realtimeBus.getOnlinePlayerIds(resolvedRoomId),
+      tournament: tournamentBrief,
+      currentStage,
+      serverNow: new Date().toISOString(),
+    };
   }
 }

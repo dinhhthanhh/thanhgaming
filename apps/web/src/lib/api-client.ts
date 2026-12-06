@@ -2,26 +2,44 @@ import {
   type ApiErrorCode,
   ApiErrorEnvelopeSchema,
   type AssignableRoomRole,
+  createApiSuccessEnvelopeSchema,
   type CreateRoomRequest,
+  type CreateStageRequest,
   type GameCatalogItem,
   GameListResponseSchema,
   type JoinRoomRequest,
   JoinRoomResponseSchema,
   LivenessResponseSchema,
+  type MatchActionRequest,
+  MatchActionResponseSchema,
+  type MatchView,
   MeResponseSchema,
   type PlayMode,
+  type PlayerAttemptView,
   type PlayerIdentity,
+  type PlayerStageSessionView,
+  PlayerStageSessionResponseSchema,
   type ReadinessData,
   ReadinessResponseSchema,
   type RoomMemberPublic,
   RoomMemberMutationResponseSchema,
   RoomMembersPageResponseSchema,
   RoomResponseSchema,
+  type RoomSnapshot,
+  RoomSnapshotResponseSchema,
   type RoomSummary,
   SessionRevokedResponseSchema,
+  SocketTokenResponseSchema,
+  type StageBrief,
+  type StageLeaderboardView,
+  StageLeaderboardResponseSchema,
+  StageMatchesResponseSchema,
+  StageResponseSchema,
+  StartAttemptResponseSchema,
+  SubmitAttemptResponseSchema,
   type UpdateProfileRequest,
 } from '@thanhgaming/contracts';
-import type { z } from 'zod';
+import { z } from 'zod';
 import { getAccessToken } from './supabase-auth';
 
 export class ApiClientError extends Error {
@@ -186,6 +204,34 @@ export async function revokeCurrentSession(): Promise<void> {
   });
 }
 
+export async function fetchSocketToken(): Promise<string> {
+  const envelope = await requestJson('/sessions/socket-token', SocketTokenResponseSchema, {
+    method: 'POST',
+  });
+  return envelope.data.token;
+}
+
+export async function fetchRoomSnapshot(
+  roomId: string,
+  signal?: AbortSignal,
+): Promise<RoomSnapshot> {
+  const envelope = await requestJson(
+    `/rooms/${encodeURIComponent(roomId)}/snapshot`,
+    RoomSnapshotResponseSchema,
+    { signal },
+  );
+  return envelope.data;
+}
+
+export async function setRoomReadyHttp(roomId: string, ready: boolean): Promise<RoomMemberPublic> {
+  const envelope = await requestJson(
+    `/rooms/${encodeURIComponent(roomId)}/ready`,
+    RoomMemberMutationResponseSchema,
+    { method: 'POST', body: { ready } },
+  );
+  return envelope.data;
+}
+
 export async function fetchCompatibleGames(
   playMode: PlayMode,
   cursor?: string,
@@ -305,6 +351,124 @@ export async function updateRoomMemberRole(
     `/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(playerId)}/role`,
     RoomMemberMutationResponseSchema,
     { method: 'PATCH', body: { role } },
+  );
+  return envelope.data;
+}
+
+export async function createTournamentStage(
+  tournamentId: string,
+  input: CreateStageRequest,
+): Promise<StageBrief> {
+  const envelope = await requestJson(
+    `/tournaments/${encodeURIComponent(tournamentId)}/stages`,
+    StageResponseSchema,
+    { method: 'POST', body: input },
+  );
+  return envelope.data;
+}
+
+const StageRemovedResponseSchema = createApiSuccessEnvelopeSchema(
+  z.object({ removed: z.literal(true) }),
+);
+
+export async function deleteTournamentStage(tournamentId: string, stageId: string): Promise<void> {
+  await requestJson(
+    `/tournaments/${encodeURIComponent(tournamentId)}/stages/${encodeURIComponent(stageId)}`,
+    StageRemovedResponseSchema,
+    { method: 'DELETE' },
+  );
+}
+
+export async function startStage(stageId: string): Promise<StageBrief> {
+  const envelope = await requestJson(
+    `/stages/${encodeURIComponent(stageId)}/start`,
+    StageResponseSchema,
+    { method: 'POST', body: { countdownSeconds: 0 } },
+  );
+  return envelope.data;
+}
+
+export async function finalizeStage(stageId: string): Promise<StageBrief> {
+  const envelope = await requestJson(
+    `/stages/${encodeURIComponent(stageId)}/finalize`,
+    StageResponseSchema,
+    { method: 'POST', body: {} },
+  );
+  return envelope.data;
+}
+
+export async function fetchStageMatches(
+  stageId: string,
+  signal?: AbortSignal,
+): Promise<readonly MatchView[]> {
+  const envelope = await requestJson(
+    `/stages/${encodeURIComponent(stageId)}/matches`,
+    StageMatchesResponseSchema,
+    { signal },
+  );
+  return envelope.data;
+}
+
+export async function submitMatchActionHttp(
+  matchId: string,
+  input: MatchActionRequest,
+): Promise<MatchView> {
+  const envelope = await requestJson(
+    `/matches/${encodeURIComponent(matchId)}/actions`,
+    MatchActionResponseSchema,
+    { method: 'POST', body: input },
+  );
+  return envelope.data;
+}
+
+export async function fetchMyStageSession(
+  stageId: string,
+  signal?: AbortSignal,
+): Promise<PlayerStageSessionView> {
+  const envelope = await requestJson(
+    `/stages/${encodeURIComponent(stageId)}/my-session`,
+    PlayerStageSessionResponseSchema,
+    { signal },
+  );
+  return envelope.data;
+}
+
+export async function startStageAttempt(
+  stageId: string,
+  idempotencyKey: string,
+): Promise<{
+  readonly session: PlayerStageSessionView;
+  readonly activeAttempt: PlayerAttemptView;
+}> {
+  const envelope = await requestJson(
+    `/stages/${encodeURIComponent(stageId)}/attempts`,
+    StartAttemptResponseSchema,
+    { method: 'POST', body: { idempotencyKey } },
+  );
+  return envelope.data;
+}
+
+export async function submitStageAttempt(
+  attemptId: string,
+  idempotencyKey: string,
+  submission: Record<string, unknown>,
+): Promise<PlayerAttemptView> {
+  const envelope = await requestJson(
+    `/attempts/${encodeURIComponent(attemptId)}/submit`,
+    SubmitAttemptResponseSchema,
+    { method: 'POST', body: { idempotencyKey, submission } },
+  );
+  return envelope.data;
+}
+
+export async function fetchStageLeaderboard(
+  stageId: string,
+  signal?: AbortSignal,
+): Promise<StageLeaderboardView> {
+  const envelope = await requestJson(
+    `/stages/${encodeURIComponent(stageId)}/leaderboard`,
+    StageLeaderboardResponseSchema,
+    { signal },
   );
   return envelope.data;
 }

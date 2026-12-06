@@ -202,6 +202,162 @@ export class AuthService {
     this.tokenService.clearGuestCookie(res, req);
   }
 
+  async issueSocketToken(actor: AuthenticatedActor): Promise<string> {
+    return this.tokenService.createSocketTicket({
+      playerId: actor.player.id,
+      authUserId: actor.authUserId,
+    });
+  }
+
+  async authenticateHandshake(params: {
+    readonly rawToken: string | undefined;
+    readonly cookieHeader: string | undefined;
+  }): Promise<AuthenticatedActor> {
+    const token = params.rawToken?.trim();
+    if (token) {
+      // 1. Check short-lived backend socket ticket first (fast HS256, zero JWKS network call)
+      const ticket = await this.tokenService.verifySocketTicket(token);
+      if (ticket) {
+        const player = await this.prismaService.db.player.findUnique({
+          where: { id: ticket.playerId },
+          select: {
+            id: true,
+            displayName: true,
+            avatarUrl: true,
+            authUserId: true,
+            guestTokenHash: true,
+          },
+        });
+        if (
+          !player ||
+          (player.authUserId === null &&
+            (!player.guestTokenHash || player.guestTokenHash.startsWith('revoked:')))
+        ) {
+          throw new DomainException(
+            'AUTH_TOKEN_INVALID',
+            'Phiên chơi đã hết hạn, vui lòng vào lại phòng.',
+            HttpStatus.UNAUTHORIZED,
+          );
+        }
+        const activeRoles = player.authUserId
+          ? await this.prismaService.db.adminRole.findMany({
+              where: { authUserId: player.authUserId, revokedAt: null },
+              select: { role: true },
+            })
+          : [];
+        const platformRoles: PlatformRole[] = activeRoles.map((r) => r.role);
+        return {
+          authUserId: player.authUserId,
+          platformRoles,
+          player: {
+            id: player.id,
+            displayName: player.displayName,
+            avatarUrl: player.avatarUrl,
+            isGuest: player.authUserId === null,
+            platformRoles,
+          },
+        };
+      }
+
+      // 2. Check Guest JWT passed directly in auth.token (e.g. load tests or direct client)
+      const directGuest = await this.tokenService.verifyGuestSessionJwt(token);
+      if (directGuest) {
+        const guestPlayer = await this.prismaService.db.player.findFirst({
+          where: {
+            id: directGuest.playerId,
+            authUserId: null,
+            guestTokenHash: directGuest.sessionTokenHash,
+          },
+          select: { id: true, displayName: true, avatarUrl: true },
+        });
+        if (!guestPlayer) {
+          throw new DomainException(
+            'AUTH_TOKEN_INVALID',
+            'Phiên khách mời không hợp lệ.',
+            HttpStatus.UNAUTHORIZED,
+          );
+        }
+        return {
+          authUserId: null,
+          platformRoles: [],
+          player: {
+            id: guestPlayer.id,
+            displayName: guestPlayer.displayName,
+            avatarUrl: guestPlayer.avatarUrl,
+            isGuest: true,
+            platformRoles: [],
+          },
+        };
+      }
+
+      // 3. Otherwise verify as Supabase Access Token (ES256 JWKS)
+      const claims = await this.tokenService.verifySupabaseAccessToken(token);
+      const [playerRecord, activeRoles] = await Promise.all([
+        this.findOrCreateAccountPlayer(
+          claims.authUserId,
+          claims.suggestedDisplayName,
+          claims.avatarUrl,
+        ),
+        this.prismaService.db.adminRole.findMany({
+          where: { authUserId: claims.authUserId, revokedAt: null },
+          select: { role: true },
+        }),
+      ]);
+      const platformRoles: PlatformRole[] = activeRoles.map((r) => r.role);
+      return {
+        authUserId: claims.authUserId,
+        platformRoles,
+        player: {
+          id: playerRecord.id,
+          displayName: playerRecord.displayName,
+          avatarUrl: playerRecord.avatarUrl,
+          isGuest: false,
+          platformRoles,
+        },
+      };
+    }
+
+    // 4. Fallback to same-origin HttpOnly Guest cookie
+    const guestCookie = parseCookieHeader(params.cookieHeader, GUEST_COOKIE_NAME);
+    if (guestCookie) {
+      const guestClaims = await this.tokenService.verifyGuestSessionJwt(guestCookie);
+      if (guestClaims) {
+        const guestPlayer = await this.prismaService.db.player.findFirst({
+          where: {
+            id: guestClaims.playerId,
+            authUserId: null,
+            guestTokenHash: guestClaims.sessionTokenHash,
+          },
+          select: { id: true, displayName: true, avatarUrl: true },
+        });
+        if (guestPlayer) {
+          return {
+            authUserId: null,
+            platformRoles: [],
+            player: {
+              id: guestPlayer.id,
+              displayName: guestPlayer.displayName,
+              avatarUrl: guestPlayer.avatarUrl,
+              isGuest: true,
+              platformRoles: [],
+            },
+          };
+        }
+      }
+      throw new DomainException(
+        'AUTH_TOKEN_INVALID',
+        'Phiên khách mời đã hết hạn.',
+        HttpStatus.UNAUTHORIZED,
+      );
+    }
+
+    throw new DomainException(
+      'AUTH_REQUIRED',
+      'Vui lòng đăng nhập hoặc vào phòng trước khi kết nối.',
+      HttpStatus.UNAUTHORIZED,
+    );
+  }
+
   private async findOrCreateAccountPlayer(
     authUserId: string,
     suggestedDisplayName: string,

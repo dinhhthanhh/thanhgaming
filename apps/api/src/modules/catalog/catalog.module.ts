@@ -4,12 +4,16 @@ import {
   HttpStatus,
   Inject,
   Injectable,
+  Logger,
   Module,
+  type OnModuleInit,
   Param,
   Query,
   Req,
 } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import {
+  BUILTIN_GAME_MANIFESTS,
   type GameCatalogItem,
   GameListQuerySchema,
   type GameListResponse,
@@ -22,6 +26,7 @@ import {
   getOrCreateRequestId,
   type RequestWithContext,
 } from '../../common/http/request-context.js';
+import { API_ENV_CONFIG, type ApiEnvConfig } from '../../config/env.config.js';
 import { PrismaService } from '../../database/prisma.module.js';
 
 function toJsonObject(value: unknown): Record<string, unknown> {
@@ -31,8 +36,86 @@ function toJsonObject(value: unknown): Record<string, unknown> {
 }
 
 @Injectable()
-export class CatalogService {
-  constructor(@Inject(PrismaService) private readonly prismaService: PrismaService) {}
+export class CatalogService implements OnModuleInit {
+  private readonly logger = new Logger(CatalogService.name);
+
+  constructor(
+    @Inject(PrismaService) private readonly prismaService: PrismaService,
+    @Inject(API_ENV_CONFIG) private readonly envConfig: ApiEnvConfig,
+  ) {}
+
+  async onModuleInit(): Promise<void> {
+    if (!this.envConfig.isDatabaseConfigured) {
+      return;
+    }
+    try {
+      await this.seedBuiltinCatalog();
+    } catch (err) {
+      this.logger.warn(
+        `Skipped automatic game catalog seed: ${err instanceof Error ? err.message : 'unknown'}`,
+      );
+    }
+  }
+
+  async seedBuiltinCatalog(): Promise<void> {
+    for (const manifest of BUILTIN_GAME_MANIFESTS) {
+      const game = await this.prismaService.db.game.upsert({
+        where: { gameKey: manifest.gameKey },
+        update: {
+          name: manifest.name,
+          description: manifest.description,
+          category: manifest.category,
+          isActive: true,
+        },
+        create: {
+          gameKey: manifest.gameKey,
+          name: manifest.name,
+          description: manifest.description,
+          category: manifest.category,
+          isActive: true,
+        },
+        select: { id: true },
+      });
+
+      await this.prismaService.db.gameVersion.upsert({
+        where: {
+          gameId_version: {
+            gameId: game.id,
+            version: manifest.version,
+          },
+        },
+        update: {
+          supportedPlayModes: [...manifest.supportedPlayModes],
+          supportedFormats: [...manifest.supportedFormats],
+          executionModel: manifest.executionModel,
+          validationStrategy: manifest.validationStrategy,
+          minPlayers: manifest.minPlayers,
+          maxPlayers: manifest.maxPlayers,
+          requiresRealtimeSync: manifest.requiresRealtimeSync,
+          configSchema: manifest.configSchema as Prisma.InputJsonObject,
+          defaultConfig: manifest.defaultConfig as Prisma.InputJsonObject,
+          isPublished: true,
+        },
+        create: {
+          gameId: game.id,
+          version: manifest.version,
+          supportedPlayModes: [...manifest.supportedPlayModes],
+          supportedFormats: [...manifest.supportedFormats],
+          executionModel: manifest.executionModel,
+          validationStrategy: manifest.validationStrategy,
+          minPlayers: manifest.minPlayers,
+          maxPlayers: manifest.maxPlayers,
+          requiresRealtimeSync: manifest.requiresRealtimeSync,
+          configSchema: manifest.configSchema as Prisma.InputJsonObject,
+          resultSchema: {},
+          defaultConfig: manifest.defaultConfig as Prisma.InputJsonObject,
+          clientEntry: `@thanhgaming/games/${manifest.gameKey}`,
+          isPublished: true,
+          publishedAt: new Date(),
+        },
+      });
+    }
+  }
 
   async listCompatibleGames(rawQuery: unknown): Promise<{
     readonly items: GameCatalogItem[];

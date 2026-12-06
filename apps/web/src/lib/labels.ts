@@ -5,48 +5,60 @@ import type {
   RoomMemberStatus,
   RoomStatus,
   RoomVisibility,
+  StageStatus,
 } from '@thanhgaming/contracts';
 
 export const PLAY_MODE_LABELS: Readonly<Record<PlayMode, string>> = {
-  head_to_head: 'Đối kháng',
-  elimination: 'Loại dần',
-  score_attack: 'Thi đấu tính điểm',
+  head_to_head: 'Đối kháng trực tiếp',
+  elimination: 'Vượt ải loại dần',
+  score_attack: 'Đua điểm cao',
 };
 
 export const PARTICIPANT_FORMAT_LABELS: Readonly<Record<ParticipantFormat, string>> = {
-  solo: 'Cá nhân (Solo)',
-  one_vs_one: '1 đấu 1 (1v1)',
-  two_vs_two: '2 đấu 2 (2v2)',
-  free_for_all: 'Hỗn chiến (FFA)',
-  team_vs_team: 'Đội đấu Đội',
+  solo: 'Chơi cá nhân',
+  one_vs_one: 'Đấu 1 chọi 1',
+  two_vs_two: 'Đấu đội 2v2',
+  free_for_all: 'Đấu tự do nhiều người',
+  team_vs_team: 'Đấu theo đội',
 };
 
 export const ROOM_ROLE_LABELS: Readonly<Record<RoomMemberRole, string>> = {
-  owner: 'Chủ phòng (Host)',
-  co_host: 'Đồng quản trị (Co-host)',
+  owner: 'Chủ phòng',
+  co_host: 'Phó phòng',
   referee: 'Trọng tài',
   player: 'Người chơi',
   spectator: 'Khán giả',
 };
 
 export const ROOM_STATUS_LABELS: Readonly<Record<RoomStatus, string>> = {
-  draft: 'Bản nháp',
-  waiting: 'Sảnh chờ',
+  draft: 'Đang chuẩn bị',
+  waiting: 'Đang chờ người chơi',
   running: 'Đang thi đấu',
   finished: 'Đã kết thúc',
-  cancelled: 'Đã đóng',
-  expired: 'Hết hạn',
+  cancelled: 'Đã đóng phòng',
+  expired: 'Hết thời gian',
 };
 
 export const ROOM_VISIBILITY_LABELS: Readonly<Record<RoomVisibility, string>> = {
-  private: 'Riêng tư',
-  unlisted: 'Không niêm yết (Unlisted)',
-  public: 'Công khai',
+  private: 'Phòng kín (cần mã)',
+  unlisted: 'Vào bằng mã phòng',
+  public: 'Phòng mở công khai',
 };
 
 export const MEMBER_STATUS_LABELS: Readonly<Record<RoomMemberStatus, string>> = {
-  active: 'Đang tham gia',
+  active: 'Trong phòng',
   left: 'Đã rời phòng',
-  kicked: 'Đã mời ra',
-  banned: 'Đã cấm',
+  kicked: 'Được mời ra',
+  banned: 'Đã chặn',
+};
+
+export const STAGE_STATUS_LABELS: Readonly<Record<StageStatus, string>> = {
+  draft: 'Chưa bắt đầu',
+  ready: 'Sẵn sàng mở vòng',
+  countdown: 'Đang đếm ngược',
+  running: 'Đang diễn ra',
+  paused: 'Tạm dừng',
+  closing: 'Đang tổng kết',
+  completed: 'Đã có kết quả',
+  cancelled: 'Đã hủy vòng',
 };

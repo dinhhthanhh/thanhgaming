@@ -5,3 +5,6 @@ export * from './catalog/mode-first.contract.js';
 export * from './catalog/game-catalog.contract.js';
 export * from './auth/auth.contract.js';
 export * from './rooms/rooms.contract.js';
+export * from './realtime/realtime.contract.js';
+export * from './games/index.js';
+export * from './tournament/tournament.contract.js';

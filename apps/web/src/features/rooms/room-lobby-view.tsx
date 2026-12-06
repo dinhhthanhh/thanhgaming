@@ -3,8 +3,11 @@
 import type {
   AssignableRoomRole,
   PlayerIdentity,
+  RoomMemberLeftEvent,
   RoomMemberPublic,
-  RoomSummary,
+  RoomPresenceEvent,
+  RoomSnapshot,
+  SocketAck,
 } from '@thanhgaming/contracts';
 import {
   AlertCircle,
@@ -22,28 +25,32 @@ import {
   Shield,
   UserMinus,
   Users,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { Socket } from 'socket.io-client';
+import { TournamentArena } from '@/features/tournament/tournament-arena';
 import {
   ApiClientError,
   banRoomMember,
   closeRoom,
   fetchMe,
-  fetchRoom,
-  fetchRoomMembers,
+  fetchRoomSnapshot,
   kickRoomMember,
   leaveRoom,
+  setRoomReadyHttp,
   updateRoomMemberRole,
 } from '@/lib/api-client';
 import {
-  MEMBER_STATUS_LABELS,
   PLAY_MODE_LABELS,
   ROOM_ROLE_LABELS,
   ROOM_STATUS_LABELS,
   ROOM_VISIBILITY_LABELS,
 } from '@/lib/labels';
+import { createAuthenticatedRoomSocket } from '@/lib/socket-client';
 
 interface RoomLobbyViewProps {
   readonly roomId: string;
@@ -56,21 +63,30 @@ const ASSIGNABLE_ROLES: readonly AssignableRoomRole[] = [
   'spectator',
 ];
 
+async function queryLobbyBundle(
+  roomId: string,
+  signal?: AbortSignal,
+): Promise<{ readonly snapshot: RoomSnapshot; readonly me: PlayerIdentity | null }> {
+  const [snapshot, me] = await Promise.all([fetchRoomSnapshot(roomId, signal), fetchMe(signal)]);
+  return { snapshot, me };
+}
+
 export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
   const router = useRouter();
 
-  const [room, setRoom] = useState<RoomSummary | null>(null);
-  const [members, setMembers] = useState<readonly RoomMemberPublic[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
   const [viewer, setViewer] = useState<PlayerIdentity | null>(null);
+  const [socketState, setSocketState] = useState<'idle' | 'connected' | 'reconnecting'>('idle');
+  const [activeSocket, setActiveSocket] = useState<Socket | null>(null);
+  const socketRef = useRef<Socket | null>(null);
 
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [copiedTarget, setCopiedTarget] = useState<'code' | 'link' | null>(null);
   const [busyMemberId, setBusyMemberId] = useState<string | null>(null);
+  const [isTogglingReady, setIsTogglingReady] = useState(false);
   const [isLeaving, setIsLeaving] = useState(false);
   const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const [closeReason, setCloseReason] = useState('');
@@ -81,95 +97,189 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     readonly message: string;
   } | null>(null);
 
-  const loadSnapshot = useCallback(
-    async (signal?: AbortSignal) => {
-      try {
-        const [roomData, membersPage, me] = await Promise.all([
-          fetchRoom(roomId, signal),
-          fetchRoomMembers(roomId, undefined, signal),
-          fetchMe(signal),
-        ]);
-        setLoadError(null);
-        setRoom(roomData);
-        setMembers(membersPage.items);
-        setNextCursor(membersPage.nextCursor);
-        setViewer(me);
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
-          return;
-        }
-        setLoadError(
-          err instanceof ApiClientError
-            ? err.message
-            : 'Không thể tải dữ liệu sảnh phòng. Vui lòng thử lại.',
-        );
-      } finally {
-        setIsLoading(false);
-        setIsRefreshing(false);
-      }
-    },
-    [roomId],
-  );
+  const syncFromServer = async (signal?: AbortSignal) => {
+    const bundle = await queryLobbyBundle(roomId, signal);
+    setLoadError(null);
+    setSnapshot(bundle.snapshot);
+    setViewer(bundle.me);
+  };
 
+  // Initial HTTP snapshot load
   useEffect(() => {
     const controller = new AbortController();
-    void (async () => {
-      try {
-        const [roomData, membersPage, me] = await Promise.all([
-          fetchRoom(roomId, controller.signal),
-          fetchRoomMembers(roomId, undefined, controller.signal),
-          fetchMe(controller.signal),
-        ]);
+    void queryLobbyBundle(roomId, controller.signal)
+      .then((bundle) => {
         setLoadError(null);
-        setRoom(roomData);
-        setMembers(membersPage.items);
-        setNextCursor(membersPage.nextCursor);
-        setViewer(me);
-      } catch (err) {
+        setSnapshot(bundle.snapshot);
+        setViewer(bundle.me);
+      })
+      .catch((err: unknown) => {
         if (err instanceof DOMException && err.name === 'AbortError') {
           return;
         }
         setLoadError(
           err instanceof ApiClientError
             ? err.message
-            : 'Không thể tải dữ liệu sảnh phòng. Vui lòng thử lại.',
+            : 'Chưa thể tải sảnh phòng lúc này, bạn thử lại nhé.',
         );
-      } finally {
+      })
+      .finally(() => {
         setIsLoading(false);
-      }
-    })();
+      });
+
     return () => {
       controller.abort();
     };
   }, [roomId]);
 
+  // Live Socket.IO subscription & automatic reconnect snapshot recovery
+  const viewerId = viewer?.id ?? null;
+  useEffect(() => {
+    if (!viewerId) {
+      return;
+    }
+
+    const socket = createAuthenticatedRoomSocket();
+    socketRef.current = socket;
+
+    const subscribeToRoom = () => {
+      socket.emit('room:subscribe', { roomId }, (ack?: SocketAck<RoomSnapshot>) => {
+        if (ack?.ok) {
+          setSnapshot(ack.data);
+          setSocketState('connected');
+          setActiveSocket(socket);
+        }
+      });
+    };
+
+    socket.on('connect', () => {
+      setSocketState('connected');
+      subscribeToRoom();
+    });
+
+    socket.on('disconnect', () => {
+      setSocketState('reconnecting');
+    });
+
+    socket.on('connect_error', () => {
+      setSocketState('reconnecting');
+    });
+
+    socket.on('room:snapshot', (incoming: RoomSnapshot) => {
+      if (incoming.room.id === roomId) {
+        setSnapshot(incoming);
+      }
+    });
+
+    socket.on('room:member:joined', (member: RoomMemberPublic) => {
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        const exists = prev.members.some((m) => m.playerId === member.playerId);
+        const nextMembers = exists
+          ? prev.members.map((m) => (m.playerId === member.playerId ? member : m))
+          : [...prev.members, member];
+        const activeCount = nextMembers.filter(
+          (m) => m.status === 'active' && m.role !== 'spectator',
+        ).length;
+        return {
+          ...prev,
+          members: nextMembers,
+          room: { ...prev.room, activePlayers: activeCount },
+        };
+      });
+    });
+
+    socket.on('room:member:updated', (member: RoomMemberPublic) => {
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        const nextMembers = prev.members.map((m) => (m.playerId === member.playerId ? member : m));
+        const nextViewerRole = member.playerId === viewerId ? member.role : prev.room.viewerRole;
+        return {
+          ...prev,
+          members: nextMembers,
+          room: { ...prev.room, viewerRole: nextViewerRole },
+        };
+      });
+    });
+
+    socket.on('room:member:left', (evt: RoomMemberLeftEvent) => {
+      if (evt.roomId !== roomId) return;
+      if (evt.playerId === viewerId && (evt.reason === 'kicked' || evt.reason === 'banned')) {
+        socket.disconnect();
+        setLoadError(
+          evt.reason === 'banned'
+            ? 'Bạn đã bị Chủ phòng chặn khỏi phòng chơi này.'
+            : 'Chủ phòng đã mời bạn rời khỏi sảnh chờ.',
+        );
+        setSnapshot(null);
+        return;
+      }
+
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        const nextMembers = prev.members.filter((m) => m.playerId !== evt.playerId);
+        const activeCount = nextMembers.filter(
+          (m) => m.status === 'active' && m.role !== 'spectator',
+        ).length;
+        return {
+          ...prev,
+          members: nextMembers,
+          onlinePlayerIds: prev.onlinePlayerIds.filter((id) => id !== evt.playerId),
+          room: { ...prev.room, activePlayers: activeCount },
+        };
+      });
+    });
+
+    socket.on('room:presence', (evt: RoomPresenceEvent) => {
+      if (evt.roomId !== roomId) return;
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        const set = new Set(prev.onlinePlayerIds);
+        if (evt.onlineStatus === 'online') {
+          set.add(evt.playerId);
+        } else {
+          set.delete(evt.playerId);
+        }
+        return { ...prev, onlinePlayerIds: Array.from(set) };
+      });
+    });
+
+    socket.on('tournament:updated', () => {
+      void queryLobbyBundle(roomId)
+        .then((b) => setSnapshot(b.snapshot))
+        .catch(() => undefined);
+    });
+
+    socket.connect();
+
+    const heartbeatTimer = setInterval(() => {
+      if (socket.connected) {
+        socket.emit('presence:ping', { clientTime: new Date().toISOString() });
+      }
+    }, 25_000);
+
+    return () => {
+      clearInterval(heartbeatTimer);
+      if (socket.connected) {
+        socket.emit('room:unsubscribe', { roomId });
+      }
+      socket.disconnect();
+      socketRef.current = null;
+      setActiveSocket(null);
+    };
+  }, [roomId, viewerId]);
+
   const handleManualRefresh = () => {
     setIsRefreshing(true);
     setFeedback(null);
-    void loadSnapshot();
-  };
-
-  const handleLoadMore = async () => {
-    if (!nextCursor || isLoadingMore) {
-      return;
-    }
-    setIsLoadingMore(true);
-    try {
-      const nextPage = await fetchRoomMembers(roomId, nextCursor);
-      setMembers((prev) => {
-        const seen = new Set(prev.map((m) => m.memberId));
-        const uniqueIncoming = nextPage.items.filter((m) => !seen.has(m.memberId));
-        return [...prev, ...uniqueIncoming];
-      });
-      setNextCursor(nextPage.nextCursor);
-    } catch (err) {
-      setFeedback({
-        kind: 'error',
-        message: err instanceof ApiClientError ? err.message : 'Không thể tải thêm thành viên.',
-      });
-    } finally {
-      setIsLoadingMore(false);
-    }
+    void syncFromServer()
+      .catch((err: unknown) => {
+        setFeedback({
+          kind: 'error',
+          message: err instanceof ApiClientError ? err.message : 'Làm mới chưa thành công.',
+        });
+      })
+      .finally(() => setIsRefreshing(false));
   };
 
   const handleCopy = async (kind: 'code' | 'link', text: string) => {
@@ -180,7 +290,55 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
         setCopiedTarget((curr) => (curr === kind ? null : curr));
       }, 2000);
     } catch {
-      setFeedback({ kind: 'error', message: 'Trình duyệt không cho phép sao chép tự động.' });
+      setFeedback({ kind: 'error', message: 'Trình duyệt chưa cho phép sao chép tự động.' });
+    }
+  };
+
+  const handleToggleReady = async (nextReady: boolean) => {
+    setFeedback(null);
+    setIsTogglingReady(true);
+    try {
+      const sock = socketRef.current;
+      if (sock?.connected) {
+        const updated = await new Promise<RoomMemberPublic>((resolve, reject) => {
+          sock.emit(
+            'player:ready:set',
+            { roomId, ready: nextReady },
+            (ack?: SocketAck<RoomMemberPublic>) => {
+              if (ack?.ok) {
+                resolve(ack.data);
+              } else {
+                reject(new Error(ack?.error.message ?? 'Không thể đổi trạng thái sẵn sàng.'));
+              }
+            },
+          );
+        });
+        setSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                members: prev.members.map((m) => (m.playerId === updated.playerId ? updated : m)),
+              }
+            : prev,
+        );
+      } else {
+        const updated = await setRoomReadyHttp(roomId, nextReady);
+        setSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                members: prev.members.map((m) => (m.playerId === updated.playerId ? updated : m)),
+              }
+            : prev,
+        );
+      }
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'Không thể cập nhật trạng thái sẵn sàng.',
+      });
+    } finally {
+      setIsTogglingReady(false);
     }
   };
 
@@ -203,10 +361,10 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     setFeedback(null);
     setIsClosingRoom(true);
     try {
-      const updated = await closeRoom(roomId, closeReason.trim() || undefined);
-      setRoom(updated);
+      const updatedRoom = await closeRoom(roomId, closeReason.trim() || undefined);
+      setSnapshot((prev) => (prev ? { ...prev, room: updatedRoom } : prev));
       setConfirmCloseOpen(false);
-      setFeedback({ kind: 'success', message: 'Đã đóng phòng thành công.' });
+      setFeedback({ kind: 'success', message: 'Đã đóng phòng chơi.' });
     } catch (err) {
       setFeedback({
         kind: 'error',
@@ -221,17 +379,16 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     setFeedback(null);
     setBusyMemberId(target.memberId);
     try {
-      const updated = await updateRoomMemberRole(roomId, target.playerId, newRole);
-      setMembers((prev) => prev.map((m) => (m.memberId === updated.memberId ? updated : m)));
-      await loadSnapshot();
+      await updateRoomMemberRole(roomId, target.playerId, newRole);
+      await syncFromServer();
       setFeedback({
         kind: 'success',
-        message: `Đã đổi vai trò của ${target.displayName} thành ${ROOM_ROLE_LABELS[newRole]}.`,
+        message: `Đã chuyển ${target.displayName} sang vai trò ${ROOM_ROLE_LABELS[newRole]}.`,
       });
     } catch (err) {
       setFeedback({
         kind: 'error',
-        message: err instanceof ApiClientError ? err.message : 'Không thể cập nhật vai trò.',
+        message: err instanceof ApiClientError ? err.message : 'Không thể đổi vai trò.',
       });
     } finally {
       setBusyMemberId(null);
@@ -247,18 +404,18 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
       } else {
         await banRoomMember(roomId, target.playerId);
       }
-      await loadSnapshot();
+      await syncFromServer();
       setFeedback({
         kind: 'success',
         message:
           action === 'kick'
-            ? `Đã mời ${target.displayName} rời phòng.`
-            : `Đã cấm ${target.displayName} khỏi phòng.`,
+            ? `Đã mời ${target.displayName} ra khỏi phòng.`
+            : `Đã chặn ${target.displayName} khỏi phòng.`,
       });
     } catch (err) {
       setFeedback({
         kind: 'error',
-        message: err instanceof ApiClientError ? err.message : 'Thao tác quản trị thất bại.',
+        message: err instanceof ApiClientError ? err.message : 'Thao tác chưa thành công.',
       });
     } finally {
       setBusyMemberId(null);
@@ -269,34 +426,34 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     return (
       <div className="flex items-center gap-2.5 rounded-2xl border border-slate-800 bg-slate-900/70 p-8 text-sm text-slate-300">
         <Loader2 className="h-5 w-5 animate-spin text-indigo-400" />
-        Đang tải thông tin sảnh phòng...
+        Đang vào sảnh phòng...
       </div>
     );
   }
 
-  if (loadError || !room) {
+  if (loadError || !snapshot) {
     return (
       <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-8">
         <div className="flex items-start gap-3 text-rose-200">
           <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
           <div>
-            <h2 className="text-base font-semibold text-white">Không thể mở sảnh phòng</h2>
+            <h2 className="text-base font-bold text-white">Chưa thể vào sảnh phòng này</h2>
             <p className="mt-1 text-sm text-slate-300">
-              {loadError ?? 'Phòng không tồn tại hoặc đang ở chế độ riêng tư.'}
+              {loadError ?? 'Phòng kín yêu cầu nhập mã phòng để vào.'}
             </p>
           </div>
         </div>
         <div className="flex flex-wrap gap-3 pt-2">
           <Link
             href="/join"
-            className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400"
+            className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-slate-950 transition hover:bg-emerald-400"
           >
             <KeyRound className="h-4 w-4" />
-            Nhập mã phòng để tham gia
+            Nhập mã vào phòng
           </Link>
           <Link
             href="/"
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-700"
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-700"
           >
             Về trang chủ
           </Link>
@@ -305,11 +462,21 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     );
   }
 
+  const { room, members, onlinePlayerIds } = snapshot;
+  const onlineSet = new Set(onlinePlayerIds);
   const viewerRole = room.viewerRole;
   const isOwner = viewerRole === 'owner';
   const isRoomOpen =
     room.status === 'waiting' || room.status === 'draft' || room.status === 'running';
   const canLeave = viewerRole !== null && viewerRole !== 'owner' && isRoomOpen;
+
+  const selfMember = viewer ? (members.find((m) => m.playerId === viewer.id) ?? null) : null;
+  const canToggleReady =
+    selfMember !== null &&
+    selfMember.role !== 'spectator' &&
+    selfMember.role !== 'owner' &&
+    room.status === 'waiting';
+  const readyCount = members.filter((m) => m.role !== 'spectator' && m.isReady).length;
 
   return (
     <div className="space-y-6">
@@ -331,13 +498,13 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
         </div>
       )}
 
-      {/* Room Summary Banner */}
-      <section className="rounded-3xl border border-slate-800 bg-gradient-to-br from-slate-900 via-[#0d1424] to-indigo-950/30 p-6 sm:p-8">
+      {/* Bảng thông tin sảnh phòng */}
+      <section className="rounded-3xl border border-slate-800 bg-gradient-to-br from-slate-900 via-[#0d1424] to-indigo-950/40 p-6 sm:p-8">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded-full border border-indigo-400/40 bg-indigo-500/15 px-3 py-0.5 text-xs font-semibold text-indigo-200">
-                Loại hình: {PLAY_MODE_LABELS[room.playMode]} ({room.playMode})
+                {PLAY_MODE_LABELS[room.playMode]}
               </span>
               <span
                 className={`rounded-full border px-3 py-0.5 text-xs font-semibold ${
@@ -357,9 +524,30 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                   Có mật khẩu
                 </span>
               )}
+              {viewerId && (
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+                    socketState === 'connected'
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                      : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                  }`}
+                >
+                  {socketState === 'connected' ? (
+                    <>
+                      <Wifi className="h-3 w-3" />
+                      Trực tiếp
+                    </>
+                  ) : (
+                    <>
+                      <WifiOff className="h-3 w-3" />
+                      Đang kết nối lại...
+                    </>
+                  )}
+                </span>
+              )}
             </div>
 
-            <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
+            <h1 className="text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
               {room.name}
             </h1>
 
@@ -368,29 +556,29 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
             )}
           </div>
 
-          {/* Room Code Invite Box */}
+          {/* Mã mời bạn bè */}
           <div className="rounded-2xl border border-slate-700/80 bg-slate-950/80 p-4">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              Mã phòng tham gia
+              Mã phòng mời bạn bè
             </p>
-            <div className="mt-1 flex items-center gap-3">
-              <span className="font-mono text-2xl font-bold tracking-widest text-emerald-300">
+            <div className="mt-1.5 flex flex-wrap items-center gap-2.5">
+              <span className="font-mono text-2xl font-extrabold tracking-widest text-emerald-300">
                 {room.roomCode}
               </span>
               <button
                 type="button"
                 onClick={() => void handleCopy('code', room.roomCode)}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-700"
               >
                 {copiedTarget === 'code' ? (
                   <>
                     <Check className="h-3.5 w-3.5 text-emerald-400" />
-                    Đã chép
+                    Đã chép mã
                   </>
                 ) : (
                   <>
                     <Copy className="h-3.5 w-3.5" />
-                    Sao chép mã
+                    Chép mã
                   </>
                 )}
               </button>
@@ -399,7 +587,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                 onClick={() =>
                   void handleCopy('link', `${window.location.origin}/join?code=${room.roomCode}`)
                 }
-                className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1.5 text-xs font-medium text-indigo-200 transition hover:bg-indigo-500/25"
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1.5 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25"
               >
                 {copiedTarget === 'link' ? (
                   <>
@@ -409,7 +597,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                 ) : (
                   <>
                     <Link2 className="h-3.5 w-3.5" />
-                    Link mời
+                    Gửi link mời
                   </>
                 )}
               </button>
@@ -417,24 +605,45 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
           </div>
         </div>
 
-        {/* Metrics & Action Toolbar */}
+        {/* Thanh công cụ người chơi */}
         <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-slate-800/80 pt-5">
           <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-white">
+            <span className="inline-flex items-center gap-1.5 font-bold text-white">
               <Users className="h-4 w-4 text-indigo-400" />
-              Người thi đấu: {room.activePlayers} / {room.maxPlayers}
+              Người chơi: {room.activePlayers} / {room.maxPlayers}
             </span>
-            <span>Guest: {room.allowGuests ? 'Cho phép' : 'Tắt'}</span>
-            <span>Spectator: {room.allowSpectators ? 'Cho phép' : 'Tắt'}</span>
+            <span>
+              Sẵn sàng: {readyCount} / {room.activePlayers}
+            </span>
             {viewerRole && (
               <span className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 font-semibold text-indigo-200">
                 <Shield className="h-3.5 w-3.5" />
-                Vai trò của bạn: {ROOM_ROLE_LABELS[viewerRole]}
+                {ROOM_ROLE_LABELS[viewerRole]}
               </span>
             )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {canToggleReady && selfMember && (
+              <button
+                type="button"
+                disabled={isTogglingReady}
+                onClick={() => void handleToggleReady(!selfMember.isReady)}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold shadow-sm transition disabled:opacity-50 ${
+                  selfMember.isReady
+                    ? 'border border-emerald-400/50 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                    : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                }`}
+              >
+                {isTogglingReady ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                )}
+                {selfMember.isReady ? 'Đã sẵn sàng ✓ (Bấm để hủy)' : 'Báo sẵn sàng!'}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleManualRefresh}
@@ -442,16 +651,16 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-700 disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-              Làm mới sảnh
+              Tải lại
             </button>
 
             {viewerRole === null && room.status === 'waiting' && (
               <Link
                 href={`/join?code=${room.roomCode}`}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 transition hover:bg-emerald-400"
               >
                 <KeyRound className="h-3.5 w-3.5" />
-                Tham gia vào phòng này
+                Tham gia chơi
               </Link>
             )}
 
@@ -484,7 +693,6 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
           </div>
         </div>
 
-        {/* Inline Close Room Confirmation */}
         {confirmCloseOpen && isOwner && isRoomOpen && (
           <div className="mt-4 flex flex-wrap items-end justify-between gap-3 rounded-2xl border border-rose-500/40 bg-rose-950/30 p-4">
             <div className="min-w-[240px] flex-1">
@@ -492,13 +700,13 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                 htmlFor="close-room-reason"
                 className="block text-xs font-semibold text-rose-200"
               >
-                Xác nhận đóng phòng vĩnh viễn (ghi vào nhật ký kiểm toán)
+                Bạn chắc chắn muốn kết thúc và đóng phòng chơi này?
               </label>
               <input
                 id="close-room-reason"
                 type="text"
                 maxLength={500}
-                placeholder="Lý do đóng phòng (tùy chọn)"
+                placeholder="Ghi chú lý do đóng phòng (không bắt buộc)"
                 value={closeReason}
                 onChange={(e) => setCloseReason(e.target.value)}
                 className="mt-1.5 w-full rounded-xl border border-rose-500/30 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-rose-400"
@@ -510,42 +718,50 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                 onClick={() => setConfirmCloseOpen(false)}
                 className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700"
               >
-                Hủy
+                Giữ lại
               </button>
               <button
                 type="button"
                 disabled={isClosingRoom}
                 onClick={() => void handleCloseRoom()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-500 disabled:opacity-50"
               >
                 {isClosingRoom && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Xác nhận đóng phòng
+                Đóng phòng ngay
               </button>
             </div>
           </div>
         )}
       </section>
 
-      {/* Paginated Members Roster */}
+      {/* Khu vực Thi đấu & Trò chơi trực tiếp */}
+      <TournamentArena
+        snapshot={snapshot}
+        viewer={viewer}
+        socket={activeSocket}
+        onSnapshotRefresh={syncFromServer}
+      />
+
+      {/* Danh sách người chơi trong phòng */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-semibold text-white">
-              Danh sách thành viên trong sảnh ({members.length})
+            <h2 className="text-lg font-bold text-white">
+              Người chơi trong sảnh ({members.length})
             </h2>
             <p className="text-xs text-slate-400">
-              Phân trang con trỏ tối đa 50 người/lượt tải · Đồng bộ Realtime Socket.IO sẽ kích hoạt
-              ở Milestone M2.
+              Danh sách tự động cập nhật ngay khi có bạn mới vào phòng hoặc bấm sẵn sàng.
             </p>
           </div>
         </div>
 
         {members.length === 0 ? (
-          <p className="mt-4 text-sm text-slate-400">Chưa có thành viên nào đang hoạt động.</p>
+          <p className="mt-4 text-sm text-slate-400">Chưa có ai trong phòng.</p>
         ) : (
           <div className="mt-4 divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950/50">
             {members.map((member) => {
               const isSelf = viewer?.id === member.playerId;
+              const isOnline = onlineSet.has(member.playerId);
               const isRowBusy = busyMemberId === member.memberId;
 
               const canEditRole = isOwner && !isSelf && member.role !== 'owner' && isRoomOpen;
@@ -562,36 +778,42 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                   className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
                 >
                   <div className="flex items-center gap-3">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-indigo-500/20 text-xs font-bold text-indigo-200 ring-1 ring-indigo-500/30">
+                    <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-indigo-500/20 text-xs font-bold text-indigo-200 ring-1 ring-indigo-500/30">
                       {member.displayName.slice(0, 2).toUpperCase()}
+                      <span
+                        title={isOnline ? 'Đang trực tuyến' : 'Chưa kết nối trực tiếp'}
+                        className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full ring-2 ring-slate-950 ${
+                          isOnline ? 'bg-emerald-400' : 'bg-slate-600'
+                        }`}
+                      />
                     </div>
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-white">
-                          {member.displayName}
-                        </span>
+                        <span className="text-sm font-bold text-white">{member.displayName}</span>
                         {isSelf && (
                           <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-300">
                             Bạn
                           </span>
                         )}
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                            member.isGuest
-                              ? 'bg-slate-800 text-slate-300'
-                              : 'bg-emerald-500/15 text-emerald-300'
-                          }`}
-                        >
-                          {member.isGuest ? 'Guest' : 'Account'}
-                        </span>
+                        {member.role !== 'spectator' && (
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              member.isReady
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            {member.isReady ? 'Sẵn sàng ✓' : 'Đang chuẩn bị'}
+                          </span>
+                        )}
                       </div>
                       <p className="mt-0.5 text-xs text-slate-400">
-                        {ROOM_ROLE_LABELS[member.role]} · {MEMBER_STATUS_LABELS[member.status]}
+                        {ROOM_ROLE_LABELS[member.role]}
+                        {member.isGuest ? ' · Khách chơi nhanh' : ' · Thành viên'}
                       </p>
                     </div>
                   </div>
 
-                  {/* Host / Co-host Controls */}
                   {(canEditRole || canKickTarget || canBanTarget) && (
                     <div className="flex flex-wrap items-center gap-2">
                       {canEditRole && (
@@ -611,7 +833,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                               disabled={roleOpt === 'co_host' && member.isGuest}
                             >
                               {ROOM_ROLE_LABELS[roleOpt]}
-                              {roleOpt === 'co_host' && member.isGuest ? ' (cần Account)' : ''}
+                              {roleOpt === 'co_host' && member.isGuest ? ' (cần đăng nhập)' : ''}
                             </option>
                           ))}
                         </select>
@@ -622,10 +844,10 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                           type="button"
                           disabled={isRowBusy}
                           onClick={() => void handleModeration(member, 'kick')}
-                          className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-50"
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-50"
                         >
                           <UserMinus className="h-3.5 w-3.5" />
-                          Kick
+                          Mời ra
                         </button>
                       )}
                       {canBanTarget && (
@@ -633,10 +855,10 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                           type="button"
                           disabled={isRowBusy}
                           onClick={() => void handleModeration(member, 'ban')}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
                         >
                           <Ban className="h-3.5 w-3.5" />
-                          Ban
+                          Chặn
                         </button>
                       )}
                     </div>
@@ -644,20 +866,6 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                 </div>
               );
             })}
-          </div>
-        )}
-
-        {nextCursor && (
-          <div className="mt-4 flex justify-center">
-            <button
-              type="button"
-              onClick={() => void handleLoadMore()}
-              disabled={isLoadingMore}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-700 disabled:opacity-50"
-            >
-              {isLoadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              Tải thêm thành viên
-            </button>
           </div>
         )}
       </section>

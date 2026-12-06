@@ -8,6 +8,13 @@ import { API_ENV_CONFIG, type ApiEnvConfig } from '../../config/env.config.js';
 
 export const GUEST_COOKIE_NAME = 'tg_guest_session';
 const GUEST_JWT_ISSUER = 'thanhgaming-guest';
+const SOCKET_TICKET_ISSUER = 'thanhgaming-ws-ticket';
+export const SOCKET_TICKET_TTL_SECONDS = 60;
+
+export interface VerifiedSocketTicketClaims {
+  readonly playerId: string;
+  readonly authUserId: string | null;
+}
 
 export interface VerifiedSupabaseClaims {
   readonly authUserId: string;
@@ -139,6 +146,41 @@ export class TokenService {
       return {
         playerId: payload.sub,
         sessionTokenHash: hashGuestSessionSecret(sid),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async createSocketTicket(params: {
+    readonly playerId: string;
+    readonly authUserId: string | null;
+  }): Promise<string> {
+    return new SignJWT({
+      typ: 'socket_ticket',
+      uid: params.authUserId,
+    })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setSubject(params.playerId)
+      .setIssuer(SOCKET_TICKET_ISSUER)
+      .setIssuedAt()
+      .setExpirationTime(`${SOCKET_TICKET_TTL_SECONDS}s`)
+      .sign(this.guestSigningKey);
+  }
+
+  async verifySocketTicket(token: string): Promise<VerifiedSocketTicketClaims | null> {
+    try {
+      const { payload } = await jwtVerify(token, this.guestSigningKey, {
+        issuer: SOCKET_TICKET_ISSUER,
+        algorithms: ['HS256'],
+      });
+      if (typeof payload.sub !== 'string' || payload['typ'] !== 'socket_ticket') {
+        return null;
+      }
+      const uid = payload['uid'];
+      return {
+        playerId: payload.sub,
+        authUserId: typeof uid === 'string' ? uid : null,
       };
     } catch {
       return null;

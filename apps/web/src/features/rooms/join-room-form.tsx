@@ -25,19 +25,17 @@ export function JoinRoomForm() {
 
   useEffect(() => {
     const controller = new AbortController();
-    void (async () => {
-      try {
-        const me = await fetchMe(controller.signal);
+    void fetchMe(controller.signal)
+      .then((me) => {
         setViewer(me);
         if (me) {
           setDisplayName(me.displayName);
         }
-      } catch {
-        // Unauthenticated visitor will join as new Guest
-      } finally {
+      })
+      .catch(() => undefined)
+      .finally(() => {
         setIsLoadingViewer(false);
-      }
-    })();
+      });
     return () => {
       controller.abort();
     };
@@ -48,7 +46,7 @@ export function JoinRoomForm() {
     setErrorMessage(null);
 
     if (!viewer && displayName.trim().length === 0) {
-      setErrorMessage('Vui lòng nhập Tên hiển thị để tham gia phòng với tư cách Khách (Guest).');
+      setErrorMessage('Bạn hãy đặt biệt danh trước khi vào phòng nhé.');
       return;
     }
 
@@ -60,7 +58,7 @@ export function JoinRoomForm() {
     });
 
     if (!parsed.success) {
-      setErrorMessage(parsed.error.issues[0]?.message ?? 'Thông tin tham gia phòng chưa hợp lệ.');
+      setErrorMessage(parsed.error.issues[0]?.message ?? 'Thông tin vào phòng chưa đúng.');
       return;
     }
 
@@ -72,7 +70,7 @@ export function JoinRoomForm() {
       if (err instanceof ApiClientError) {
         setErrorMessage(err.message);
       } else {
-        setErrorMessage('Không thể tham gia phòng lúc này. Vui lòng thử lại.');
+        setErrorMessage('Chưa vào được phòng lúc này, bạn thử lại nhé.');
       }
       setIsSubmitting(false);
     }
@@ -85,12 +83,11 @@ export function JoinRoomForm() {
           <div className="flex items-center gap-2">
             <UserCheck className="h-4 w-4 shrink-0 text-indigo-300" />
             <span>
-              Đang dùng phiên <strong>{viewer.displayName}</strong> (
-              {viewer.isGuest ? 'Guest Cookie' : 'Tài khoản'})
+              Đang chơi với tên <strong>{viewer.displayName}</strong>
             </span>
           </div>
           <Link href="/auth" className="font-semibold underline hover:text-white">
-            Đổi phiên / Tài khoản
+            Đổi tài khoản
           </Link>
         </div>
       )}
@@ -111,7 +108,7 @@ export function JoinRoomForm() {
       >
         <div>
           <label htmlFor="join-room-code" className="block text-xs font-medium text-slate-300">
-            Mã phòng (6–12 ký tự chữ &amp; số) *
+            Mã phòng *
           </label>
           <div className="relative mt-1.5">
             <KeyRound className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-500" />
@@ -121,7 +118,7 @@ export function JoinRoomForm() {
               required
               minLength={6}
               maxLength={12}
-              placeholder="VD: K7M4P9"
+              placeholder="Nhập mã phòng (VD: K7M4P9X2)"
               value={roomCode}
               onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
               className="w-full rounded-xl border border-slate-700 bg-slate-950 py-2.5 pl-10 pr-3.5 font-mono text-base tracking-widest text-white uppercase outline-none transition focus:border-indigo-400"
@@ -131,34 +128,30 @@ export function JoinRoomForm() {
 
         <div>
           <label htmlFor="join-display-name" className="block text-xs font-medium text-slate-300">
-            Tên hiển thị trong giải đấu {!viewer ? '*' : '(có thể đổi mới)'}
+            Biệt danh của bạn {!viewer ? '*' : ''}
           </label>
           <input
             id="join-display-name"
             type="text"
             required={!viewer}
             maxLength={32}
-            placeholder="VD: Kỳ Thủ Minh"
+            placeholder="VD: Minh Tia Chớp"
             value={displayName}
             onChange={(e) => setDisplayName(e.target.value)}
             className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-indigo-400"
           />
-          <p className="mt-1 text-[11px] text-slate-500">
-            Nếu chưa đăng nhập, máy chủ sẽ cấp tự động phiên Guest lưu trong cookie{' '}
-            <code>HttpOnly</code> an toàn.
-          </p>
         </div>
 
         <div>
           <label htmlFor="join-room-password" className="block text-xs font-medium text-slate-300">
-            Mật khẩu phòng (để trống nếu phòng không đặt mật khẩu)
+            Mật khẩu phòng (bỏ trống nếu phòng không khóa)
           </label>
           <input
             id="join-room-password"
             type="password"
             maxLength={128}
             autoComplete="off"
-            placeholder="Nhập mật khẩu nếu Host yêu cầu"
+            placeholder="Chỉ nhập khi Chủ phòng có đặt mật khẩu"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-indigo-400"
@@ -173,19 +166,19 @@ export function JoinRoomForm() {
             className="h-4 w-4 rounded border-slate-600 accent-indigo-500"
           />
           <Eye className="h-4 w-4 text-indigo-300" />
-          <span>Vào với tư cách Khán giả (Spectator — không tính vào giới hạn người thi đấu)</span>
+          <span>Chỉ vào xem cổ vũ (Khán giả)</span>
         </label>
 
         <button
           type="submit"
           disabled={isSubmitting}
-          className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-semibold text-slate-950 shadow-sm transition hover:bg-emerald-400 disabled:opacity-50"
+          className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-slate-950 shadow-sm transition hover:bg-emerald-400 disabled:opacity-50"
         >
           {isSubmitting ? (
             <Loader2 className="h-4 w-4 animate-spin" />
           ) : (
             <>
-              <span>Vào sảnh phòng ngay</span>
+              <span>Vào phòng ngay</span>
               <ArrowRight className="h-4 w-4" />
             </>
           )}

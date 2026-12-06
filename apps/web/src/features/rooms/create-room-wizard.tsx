@@ -16,10 +16,9 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
-  Layers,
   Loader2,
-  Lock,
   LogIn,
+  Sparkles,
   Swords,
   Timer,
   Trophy,
@@ -27,7 +26,13 @@ import {
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { type FormEvent, useEffect, useState } from 'react';
-import { ApiClientError, createRoom, fetchCompatibleGames, fetchMe } from '@/lib/api-client';
+import {
+  ApiClientError,
+  createRoom,
+  createTournamentStage,
+  fetchCompatibleGames,
+  fetchMe,
+} from '@/lib/api-client';
 import { getPlayModeDescriptor } from '@/lib/env';
 import { PARTICIPANT_FORMAT_LABELS, PLAY_MODE_LABELS } from '@/lib/labels';
 import { subscribeAuthChanges } from '@/lib/supabase-auth';
@@ -66,7 +71,7 @@ export function CreateRoomWizard() {
   const [description, setDescription] = useState('');
   const [visibility, setVisibility] = useState<RoomVisibility>('private');
   const [password, setPassword] = useState('');
-  const [maxPlayers, setMaxPlayers] = useState(100);
+  const [maxPlayers, setMaxPlayers] = useState(32);
   const [allowGuests, setAllowGuests] = useState(true);
   const [allowSpectators, setAllowSpectators] = useState(true);
 
@@ -80,7 +85,7 @@ export function CreateRoomWizard() {
         const me = await fetchMe(controller.signal);
         setViewer(me);
       } catch {
-        // Ignore viewer probe error until final submit
+        // Ignore until submit
       } finally {
         setIsLoadingViewer(false);
       }
@@ -110,7 +115,7 @@ export function CreateRoomWizard() {
           return;
         }
         setCatalogError(
-          err instanceof Error ? err.message : 'Không thể tải danh mục game tương thích.',
+          err instanceof Error ? err.message : 'Chưa tải được danh sách trò chơi lúc này.',
         );
       } finally {
         setIsLoadingGames(false);
@@ -148,7 +153,7 @@ export function CreateRoomWizard() {
     setSubmitError(null);
 
     if (!selectedPlayMode) {
-      setSubmitError('Vui lòng chọn loại hình chơi (playMode) ở Bước 1 trước khi tạo phòng.');
+      setSubmitError('Bạn hãy chọn kiểu thi đấu ở Bước 1 trước nhé.');
       setStep(1);
       return;
     }
@@ -172,12 +177,28 @@ export function CreateRoomWizard() {
     setIsSubmitting(true);
     try {
       const created = await createRoom(parsed.data);
+      if (created.tournamentId && selectedGameVersionIds.length > 0) {
+        let idx = 1;
+        for (const gvId of selectedGameVersionIds) {
+          const gameMeta = catalogGames.find((g) => g.gameVersionId === gvId);
+          if (!gameMeta) continue;
+          await createTournamentStage(created.tournamentId, {
+            name: `Vòng ${idx} — ${gameMeta.name}`,
+            gameVersionId: gvId,
+            participantFormat: gameMeta.supportedFormats[0] ?? selectedFormat,
+            durationSeconds: selectedPlayMode === 'head_to_head' ? 300 : 180,
+            maxAttempts: selectedPlayMode === 'score_attack' ? 3 : 1,
+            gameConfig: {},
+          }).catch(() => undefined);
+          idx += 1;
+        }
+      }
       router.push(`/rooms/${created.id}`);
     } catch (err) {
       if (err instanceof ApiClientError) {
         setSubmitError(err.message);
       } else {
-        setSubmitError('Không thể tạo phòng lúc này. Vui lòng thử lại.');
+        setSubmitError('Chưa thể mở phòng lúc này, bạn thử lại nhé.');
       }
       setIsSubmitting(false);
     }
@@ -188,16 +209,15 @@ export function CreateRoomWizard() {
 
   return (
     <div className="space-y-6">
-      {/* Host Authentication Notice */}
       {requiresHostLogin && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4">
           <div className="flex items-start gap-2.5 text-sm text-amber-200">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
             <div>
-              <p className="font-semibold">Cần tài khoản Host để khởi tạo phòng</p>
+              <p className="font-bold">Đăng nhập để làm Chủ phòng</p>
               <p className="mt-0.5 text-xs text-amber-200/85">
-                Phiên Khách (Guest) chỉ dùng để tham gia phòng có sẵn. Hãy đăng nhập tài khoản trước
-                khi hoàn tất Bước 4.
+                Chỉ cần Chủ phòng đăng nhập để mở giải. Bạn bè được mời vào chơi không cần tạo tài
+                khoản!
               </p>
             </div>
           </div>
@@ -205,15 +225,15 @@ export function CreateRoomWizard() {
             href={`/auth?next=${encodeURIComponent(
               selectedPlayMode ? `/rooms/new?mode=${selectedPlayMode}` : '/rooms/new',
             )}`}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-amber-400"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-slate-950 transition hover:bg-amber-400"
           >
             <LogIn className="h-3.5 w-3.5" />
-            Đăng nhập Host ngay
+            Đăng nhập ngay
           </Link>
         </div>
       )}
 
-      {/* Stepper Header */}
+      {/* Thanh bước */}
       <ol className="grid gap-2.5 sm:grid-cols-4">
         {ROOM_CREATION_WIZARD_STEPS.map((item) => {
           const isActive = step === item.stepNumber;
@@ -262,16 +282,13 @@ export function CreateRoomWizard() {
         </div>
       )}
 
-      {/* Step 1: Select PlayMode */}
+      {/* Bước 1 */}
       {step === 1 && (
         <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
           <div>
-            <h2 className="text-lg font-semibold text-white">
-              Bước 1: Chọn loại hình thi đấu (playMode)
-            </h2>
+            <h2 className="text-lg font-bold text-white">Bước 1: Chọn kiểu thi đấu cho phòng</h2>
             <p className="mt-1 text-xs text-slate-400">
-              Quy tắc bất biến: <code>playMode</code> được chọn đầu tiên và khóa cố định cho toàn bộ
-              phòng trong MVP.
+              Chọn một kiểu chơi phù hợp với nhóm bạn. Các vòng đấu trong phòng sẽ đi theo kiểu này.
             </p>
           </div>
 
@@ -291,20 +308,15 @@ export function CreateRoomWizard() {
                   }`}
                 >
                   <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-300">
-                        <Icon className="h-5 w-5" />
-                      </span>
-                      <code className="rounded bg-slate-900 px-2 py-0.5 text-[11px] text-indigo-300">
-                        {mode.playMode}
-                      </code>
-                    </div>
+                    <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-300">
+                      <Icon className="h-5 w-5" />
+                    </span>
                     <h3 className="text-base font-bold text-white">{mode.labelVi}</h3>
                     <p className="text-xs leading-relaxed text-slate-300">{mode.summaryVi}</p>
                   </div>
 
                   <div className="mt-5 flex items-center justify-between border-t border-slate-800 pt-3 text-xs font-semibold text-indigo-300">
-                    <span>Engine: {mode.engine}</span>
+                    <span>Chọn kiểu này</span>
                     <ArrowRight className="h-4 w-4" />
                   </div>
                 </button>
@@ -314,17 +326,17 @@ export function CreateRoomWizard() {
         </section>
       )}
 
-      {/* Step 2: Filter Compatible Games */}
+      {/* Bước 2 */}
       {step === 2 && modeDescriptor && (
         <section className="space-y-5 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-lg font-semibold text-white">
-                Bước 2: Danh mục game tương thích ({modeDescriptor.labelVi})
+              <h2 className="text-lg font-bold text-white">
+                Bước 2: Trò chơi cho kiểu {modeDescriptor.labelVi}
               </h2>
               <p className="mt-1 text-xs text-slate-400">
-                Truy vấn trực tiếp <code>GET /api/v1/games?playMode={modeDescriptor.playMode}</code>
-                .
+                Chọn trước các trò chơi yêu thích (bạn vẫn có thể thêm/đổi vòng chơi ngay trong sảnh
+                phòng).
               </p>
             </div>
             <button
@@ -333,14 +345,14 @@ export function CreateRoomWizard() {
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              Đổi loại hình chơi
+              Đổi kiểu thi đấu
             </button>
           </div>
 
           {isLoadingGames ? (
             <div className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/60 p-5 text-sm text-slate-300">
               <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
-              Đang lọc danh mục game tương thích từ máy chủ...
+              Đang tải danh sách trò chơi...
             </div>
           ) : catalogError ? (
             <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-200">
@@ -362,19 +374,21 @@ export function CreateRoomWizard() {
                     }`}
                   >
                     <div className="flex w-full items-center justify-between">
-                      <span className="font-semibold text-white">{game.name}</span>
-                      <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
-                        v{game.version}
-                      </span>
+                      <span className="font-bold text-white">{game.name}</span>
+                      {checked && (
+                        <span className="rounded-full bg-indigo-500/20 px-2 py-0.5 text-[11px] font-semibold text-indigo-200">
+                          Đã chọn
+                        </span>
+                      )}
                     </div>
                     {game.description && (
-                      <p className="text-xs text-slate-400">{game.description}</p>
+                      <p className="text-xs leading-relaxed text-slate-300">{game.description}</p>
                     )}
                     <div className="flex flex-wrap gap-1.5 pt-1">
                       {game.supportedFormats.map((fmt) => (
                         <span
                           key={fmt}
-                          className="rounded bg-slate-900 px-2 py-0.5 text-[11px] text-indigo-300"
+                          className="rounded-md bg-slate-900 px-2 py-0.5 text-[11px] text-indigo-300"
                         >
                           {PARTICIPANT_FORMAT_LABELS[fmt]}
                         </span>
@@ -385,16 +399,13 @@ export function CreateRoomWizard() {
               })}
             </div>
           ) : (
-            <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-5">
-              <p className="text-sm font-medium text-slate-200">
-                Hiện chưa có phiên bản game nào được xuất bản trong cơ sở dữ liệu cho loại hình{' '}
-                <strong>{modeDescriptor.labelVi}</strong> (Milestone M1).
+            <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-5">
+              <p className="text-sm font-semibold text-slate-200">
+                Các trò chơi nổi bật cho kiểu {modeDescriptor.labelVi}:{' '}
+                {modeDescriptor.roadmapGames.map((g) => g.displayName).join(', ')}.
               </p>
               <p className="text-xs leading-relaxed text-slate-400">
-                Các module game thực tế (
-                {modeDescriptor.roadmapGames.map((g) => g.displayName).join(', ')}) sẽ được nạp và
-                gắn vào từng vòng đấu ở Milestone M3–M5. Bạn vẫn có thể tiếp tục khởi tạo sảnh phòng
-                với <code>playMode = {modeDescriptor.playMode}</code> được khóa sẵn.
+                Bạn có thể bấm tiếp tục để mở sảnh chờ và mời bạn bè vào phòng ngay!
               </p>
             </div>
           )}
@@ -403,25 +414,23 @@ export function CreateRoomWizard() {
             <button
               type="button"
               onClick={() => setStep(3)}
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-400"
+              className="inline-flex items-center gap-2 rounded-xl bg-indigo-500 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-indigo-400"
             >
-              Tiếp tục cấu hình Format
+              Tiếp theo
               <ArrowRight className="h-4 w-4" />
             </button>
           </div>
         </section>
       )}
 
-      {/* Step 3: Participant Format & Engine Rules */}
+      {/* Bước 3 */}
       {step === 3 && modeDescriptor && (
         <section className="space-y-5 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-lg font-semibold text-white">
-                Bước 3: Định dạng người tham gia &amp; Khung luật vòng đấu
-              </h2>
+              <h2 className="text-lg font-bold text-white">Bước 3: Chọn thể thức thi đấu</h2>
               <p className="mt-1 text-xs text-slate-400">
-                <code>participantFormat</code> tách biệt hoàn toàn với <code>playMode</code>.
+                Chọn đấu cá nhân hay đấu theo cặp/đội tùy theo trò chơi.
               </p>
             </div>
             <button
@@ -430,55 +439,37 @@ export function CreateRoomWizard() {
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              Quay lại Bước 2
+              Quay lại
             </button>
           </div>
 
-          <div className="space-y-3">
-            <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Định dạng người tham gia dự kiến cho các vòng đấu
-            </p>
-            <div className="grid gap-3 sm:grid-cols-3">
-              {modeDescriptor.typicalFormats.map((fmt) => {
-                const isSelected = selectedFormat === fmt;
-                return (
-                  <button
-                    key={fmt}
-                    type="button"
-                    onClick={() => setSelectedFormat(fmt)}
-                    className={`rounded-xl border p-3.5 text-left transition ${
-                      isSelected
-                        ? 'border-indigo-400 bg-indigo-500/15 text-white'
-                        : 'border-slate-800 bg-slate-950/60 text-slate-300 hover:border-slate-700'
-                    }`}
-                  >
-                    <p className="text-sm font-semibold">{PARTICIPANT_FORMAT_LABELS[fmt]}</p>
-                    <code className="mt-1 block text-[11px] text-indigo-300">{fmt}</code>
-                  </button>
-                );
-              })}
-            </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {modeDescriptor.typicalFormats.map((fmt) => {
+              const isSelected = selectedFormat === fmt;
+              return (
+                <button
+                  key={fmt}
+                  type="button"
+                  onClick={() => setSelectedFormat(fmt)}
+                  className={`rounded-xl border p-4 text-left transition ${
+                    isSelected
+                      ? 'border-indigo-400 bg-indigo-500/15 text-white'
+                      : 'border-slate-800 bg-slate-950/60 text-slate-300 hover:border-slate-700'
+                  }`}
+                >
+                  <p className="text-sm font-bold">{PARTICIPANT_FORMAT_LABELS[fmt]}</p>
+                </button>
+              );
+            })}
           </div>
 
-          <div className="grid gap-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4 sm:grid-cols-2">
-            <div className="flex items-start gap-2.5">
-              <Layers className="mt-0.5 h-4 w-4 shrink-0 text-indigo-400" />
-              <div>
-                <p className="text-xs font-semibold text-white">Engine vận hành vòng đấu</p>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  <code>{modeDescriptor.engine}</code> · Kiểu vòng:{' '}
-                  <code>{modeDescriptor.expectedStageType}</code>
-                </p>
-              </div>
-            </div>
-            <div className="flex items-start gap-2.5">
-              <Lock className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-              <div>
-                <p className="text-xs font-semibold text-white">Xác thực kết quả</p>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  {modeDescriptor.verificationSummaryVi}
-                </p>
-              </div>
+          <div className="flex items-start gap-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+            <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+            <div>
+              <p className="text-xs font-bold text-white">Cách phân định kết quả</p>
+              <p className="mt-0.5 text-xs leading-relaxed text-slate-300">
+                {modeDescriptor.resultModelVi}
+              </p>
             </div>
           </div>
 
@@ -486,16 +477,16 @@ export function CreateRoomWizard() {
             <button
               type="button"
               onClick={() => setStep(4)}
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-400"
+              className="inline-flex items-center gap-2 rounded-xl bg-indigo-500 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-indigo-400"
             >
-              Tiếp tục nhập thông tin phòng
+              Tiếp tục đặt tên phòng
               <ArrowRight className="h-4 w-4" />
             </button>
           </div>
         </section>
       )}
 
-      {/* Step 4: Room Info & Submit */}
+      {/* Bước 4 */}
       {step === 4 && selectedPlayMode && (
         <form
           onSubmit={(e) => void handleCreateSubmit(e)}
@@ -503,13 +494,10 @@ export function CreateRoomWizard() {
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-lg font-semibold text-white">
-                Bước 4: Thông tin sảnh phòng &amp; Khởi tạo
-              </h2>
+              <h2 className="text-lg font-bold text-white">Bước 4: Đặt tên &amp; mở phòng chơi</h2>
               <p className="mt-1 text-xs text-slate-400">
-                Loại hình khóa cố định:{' '}
-                <strong className="text-indigo-300">{PLAY_MODE_LABELS[selectedPlayMode]}</strong> (
-                <code>{selectedPlayMode}</code>) · Định dạng ưu tiên:{' '}
+                Kiểu đấu đã chọn:{' '}
+                <strong className="text-indigo-300">{PLAY_MODE_LABELS[selectedPlayMode]}</strong> ·{' '}
                 <span>{PARTICIPANT_FORMAT_LABELS[selectedFormat]}</span>
               </p>
             </div>
@@ -519,21 +507,21 @@ export function CreateRoomWizard() {
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              Quay lại Bước 3
+              Quay lại
             </button>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="sm:col-span-2">
               <label htmlFor="room-name" className="block text-xs font-medium text-slate-300">
-                Tên phòng thi đấu *
+                Tên giải đấu / phòng chơi *
               </label>
               <input
                 id="room-name"
                 type="text"
                 required
                 maxLength={120}
-                placeholder="VD: Giải Vô Địch Cờ Caro Tuần 1"
+                placeholder="VD: Giải Vô Địch Cờ Caro Cuối Tuần"
                 value={roomName}
                 onChange={(e) => setRoomName(e.target.value)}
                 className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-indigo-400"
@@ -545,13 +533,13 @@ export function CreateRoomWizard() {
                 htmlFor="room-description"
                 className="block text-xs font-medium text-slate-300"
               >
-                Mô tả / Ghi chú cho người chơi (tùy chọn)
+                Lời nhắn cho người chơi (tùy chọn)
               </label>
               <textarea
                 id="room-description"
                 rows={2}
                 maxLength={2000}
-                placeholder="Thông báo thời gian điểm danh, thể lệ giải thưởng..."
+                placeholder="VD: Đúng 20h30 bấm bắt đầu nhé anh em!"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white outline-none transition focus:border-indigo-400"
@@ -560,7 +548,7 @@ export function CreateRoomWizard() {
 
             <div>
               <label htmlFor="room-visibility" className="block text-xs font-medium text-slate-300">
-                Chế độ hiển thị phòng
+                Quyền xem sảnh phòng
               </label>
               <select
                 id="room-visibility"
@@ -571,9 +559,9 @@ export function CreateRoomWizard() {
                 }}
                 className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-indigo-400"
               >
-                <option value="private">Riêng tư (chỉ thành viên xem được sảnh)</option>
-                <option value="unlisted">Không niêm yết (vào bằng mã phòng)</option>
-                <option value="public">Công khai (ai có link đều xem được sảnh)</option>
+                <option value="private">Phòng kín (chỉ ai đã vào mới thấy danh sách)</option>
+                <option value="unlisted">Vào bằng mã phòng</option>
+                <option value="public">Công khai (ai có link đều xem được)</option>
               </select>
             </div>
 
@@ -582,13 +570,13 @@ export function CreateRoomWizard() {
                 htmlFor="room-max-players"
                 className="block text-xs font-medium text-slate-300"
               >
-                Sức chứa người chơi tối đa (1–10.000)
+                Số người chơi tối đa
               </label>
               <input
                 id="room-max-players"
                 type="number"
-                min={1}
-                max={10000}
+                min={2}
+                max={1000}
                 required
                 value={maxPlayers}
                 onChange={(e) => setMaxPlayers(Number(e.target.value))}
@@ -598,7 +586,7 @@ export function CreateRoomWizard() {
 
             <div className="sm:col-span-2">
               <label htmlFor="room-password" className="block text-xs font-medium text-slate-300">
-                Mật khẩu vào phòng (tùy chọn — tối thiểu 4 ký tự, băm Argon2id trên server)
+                Mật khẩu phòng (bỏ trống nếu không muốn khóa)
               </label>
               <input
                 id="room-password"
@@ -606,7 +594,7 @@ export function CreateRoomWizard() {
                 minLength={4}
                 maxLength={128}
                 autoComplete="new-password"
-                placeholder="Để trống nếu chỉ cần mã phòng 6 ký tự"
+                placeholder="Tối thiểu 4 ký tự nếu muốn đặt mật khẩu"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-indigo-400"
@@ -620,7 +608,7 @@ export function CreateRoomWizard() {
                 onChange={(e) => setAllowGuests(e.target.checked)}
                 className="h-4 w-4 rounded border-slate-600 accent-indigo-500"
               />
-              <span>Cho phép người chơi Khách (Guest) tham gia không cần tài khoản</span>
+              <span>Cho phép bạn bè vào chơi nhanh không cần đăng ký</span>
             </label>
 
             <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 text-sm text-slate-200">
@@ -630,7 +618,7 @@ export function CreateRoomWizard() {
                 onChange={(e) => setAllowSpectators(e.target.checked)}
                 className="h-4 w-4 rounded border-slate-600 accent-indigo-500"
               />
-              <span>Cho phép Khán giả (Spectator) vào theo dõi</span>
+              <span>Cho phép Khán giả vào xem cổ vũ</span>
             </label>
           </div>
 
@@ -638,10 +626,10 @@ export function CreateRoomWizard() {
             <button
               type="submit"
               disabled={isSubmitting || requiresHostLogin}
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo-500 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-xl bg-indigo-500 px-6 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-              Tạo phòng thi đấu
+              Mở phòng ngay
             </button>
           </div>
         </form>

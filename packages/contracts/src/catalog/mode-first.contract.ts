@@ -46,62 +46,65 @@ export type PlayModeDescriptor = z.infer<typeof PlayModeDescriptorSchema>;
 export const PLAY_MODE_CATALOG: readonly PlayModeDescriptor[] = [
   {
     playMode: 'head_to_head',
-    labelVi: 'Đối kháng',
-    summaryVi: 'Người chơi hoặc đội đối đầu trực tiếp trong các trận đấu theo nhánh.',
-    resultModelVi: 'Thắng / thua / hòa từ trạng thái bàn chơi authoritative trên server.',
+    labelVi: 'Đối kháng trực tiếp',
+    summaryVi: 'Ghép cặp đấu loại trực tiếp theo nhánh để tìm ra nhà vô địch cuối cùng.',
+    resultModelVi: 'Phân định thắng / thua theo từng ván đấu công bằng trên bàn chơi.',
     verificationSummaryVi:
-      'Client gửi action + expectedStateVersion; MatchEngine kiểm tra lượt và luật.',
+      'Hệ thống kiểm tra từng nước đi theo đúng lượt chơi để đảm bảo công bằng.',
     engine: 'MatchEngine',
     expectedStageType: 'head_to_head_bracket',
     typicalFormats: ['one_vs_one', 'two_vs_two', 'free_for_all', 'team_vs_team'],
     roadmapGames: [
-      { gameKey: 'caro', displayName: 'Cờ caro', formats: ['one_vs_one'], priority: 'P0' },
-      { gameKey: 'chess', displayName: 'Cờ vua', formats: ['one_vs_one'], priority: 'P1' },
-      { gameKey: 'battleship', displayName: 'Bắn thuyền', formats: ['one_vs_one'], priority: 'P1' },
+      { gameKey: 'caro', displayName: 'Cờ Caro 5 Ô', formats: ['one_vs_one'], priority: 'P0' },
+      { gameKey: 'chess', displayName: 'Cờ Vua', formats: ['one_vs_one'], priority: 'P1' },
+      { gameKey: 'battleship', displayName: 'Bắn Thuyền', formats: ['one_vs_one'], priority: 'P1' },
       { gameKey: 'uno', displayName: 'UNO', formats: ['free_for_all'], priority: 'P2' },
     ],
   },
   {
     playMode: 'elimination',
-    labelVi: 'Loại dần',
-    summaryVi: 'Mỗi người tự giải thử thách độc lập; xếp hạng để chọn nhóm đi tiếp qua từng vòng.',
-    resultModelVi: 'Trạng thái hoàn thành, thời gian (elapsed_ms), số bước/lỗi, hoặc DNF.',
+    labelVi: 'Vượt ải loại dần',
+    summaryVi: 'Tất cả cùng giải một thử thách; nhóm hoàn thành nhanh nhất bước tiếp vào vòng sau.',
+    resultModelVi: 'Xếp hạng theo thời gian hoàn thành nhanh nhất và số bước thực hiện.',
     verificationSummaryVi:
-      'Server cấp seed/challenge riêng; EliminationEngine xác minh lời giải hoặc chuỗi bước.',
+      'Mỗi người nhận đề bài công bằng; hệ thống tự động chấm kết quả hoàn thành.',
     engine: 'EliminationEngine',
     expectedStageType: 'completion_elimination',
     typicalFormats: ['solo'],
     roadmapGames: [
       {
         gameKey: 'sliding-puzzle',
-        displayName: 'Ghép hình / Sliding Puzzle',
+        displayName: 'Xếp Hình Trượt Số',
         formats: ['solo'],
         priority: 'P0',
       },
-      { gameKey: 'pikachu-matching', displayName: 'Pikachu', formats: ['solo'], priority: 'P0' },
+      {
+        gameKey: 'pikachu-matching',
+        displayName: 'Nối Hình Pikachu',
+        formats: ['solo'],
+        priority: 'P0',
+      },
       { gameKey: 'sudoku', displayName: 'Sudoku', formats: ['solo'], priority: 'P1' },
-      { gameKey: 'water-sort', displayName: 'Water Sort', formats: ['solo'], priority: 'P1' },
+      { gameKey: 'water-sort', displayName: 'Rót Nước Màu', formats: ['solo'], priority: 'P1' },
     ],
   },
   {
     playMode: 'score_attack',
-    labelVi: 'Thi đấu tính điểm',
-    summaryVi: 'Mỗi người thi đấu trong khung thời gian hoặc số lượt cố định để đạt điểm cao nhất.',
-    resultModelVi:
-      'Điểm số đã kiểm chứng, tổng hợp lượt chơi (best / sum / average) và metric phụ.',
-    verificationSummaryVi:
-      'Server kiểm tra deadline, xác thực telemetry/plausibility và xếp bảng điểm theo batch.',
+    labelVi: 'Đua điểm cao',
+    summaryVi: 'Chơi trong thời gian quy định để săn kỷ lục điểm số cao nhất trên bảng xếp hạng.',
+    resultModelVi: 'Xếp hạng từ cao xuống thấp theo thành tích điểm tốt nhất của bạn.',
+    verificationSummaryVi: 'Hệ thống kiểm tra thời gian thi đấu và ghi nhận điểm hợp lệ tự động.',
     engine: 'ScoreEngine',
     expectedStageType: 'score_leaderboard',
     typicalFormats: ['solo'],
     roadmapGames: [
       {
         gameKey: 'flappy-bird',
-        displayName: 'Flappy Bird (Prototype)',
+        displayName: 'Chim Bay Vượt Ống',
         formats: ['solo'],
         priority: 'P0',
       },
-      { gameKey: 'block-blast', displayName: 'Block Blast', formats: ['solo'], priority: 'P1' },
+      { gameKey: 'block-blast', displayName: 'Xếp Gạch Nổ', formats: ['solo'], priority: 'P1' },
     ],
   },
 ] as const;
@@ -122,29 +125,26 @@ export const ROOM_CREATION_WIZARD_STEPS: readonly WizardStepDescriptor[] = [
   {
     stepNumber: 1,
     key: 'select_play_mode',
-    titleVi: 'Chọn loại hình chơi',
-    descriptionVi: 'Chọn Đối kháng, Loại dần hoặc Thi đấu tính điểm trước khi xem danh mục game.',
+    titleVi: 'Chọn kiểu thi đấu',
+    descriptionVi: 'Chọn Đối kháng, Vượt ải loại dần hoặc Đua điểm cao cho phòng của bạn.',
   },
   {
     stepNumber: 2,
     key: 'select_games',
-    titleVi: 'Lọc & chọn game tương thích',
-    descriptionVi:
-      'Catalog chỉ hiển thị game đã publish có supportedPlayModes khớp với loại hình đã chọn.',
+    titleVi: 'Chọn trò chơi',
+    descriptionVi: 'Xem các trò chơi phù hợp với kiểu thi đấu vừa chọn.',
   },
   {
     stepNumber: 3,
     key: 'configure_rules',
-    titleVi: 'Cấu hình format & luật vòng đấu',
-    descriptionVi:
-      'Chọn participantFormat (solo, 1v1, 2v2, FFA...), thời lượng, tiêu chí xếp hạng và qua vòng.',
+    titleVi: 'Chọn thể thức chơi',
+    descriptionVi: 'Thiết lập đấu đơn hay đấu cặp và thời gian thi đấu mỗi vòng.',
   },
   {
     stepNumber: 4,
     key: 'room_info_create',
-    titleVi: 'Thông tin phòng & tạo phòng',
-    descriptionVi:
-      'Thiết lập tên phòng, quyền riêng tư, mật khẩu Argon2id, sức chứa và khóa playMode.',
+    titleVi: 'Đặt tên & mở phòng',
+    descriptionVi: 'Đặt tên phòng, mật khẩu (nếu cần) và nhận mã phòng mời bạn bè.',
   },
 ] as const;
 

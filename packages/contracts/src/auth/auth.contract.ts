@@ -76,3 +76,11 @@ export const SessionRevokedResponseSchema = createApiSuccessEnvelopeSchema(
   }),
 );
 export type SessionRevokedResponse = z.infer<typeof SessionRevokedResponseSchema>;
+
+export const SocketTokenResponseSchema = createApiSuccessEnvelopeSchema(
+  z.object({
+    token: z.string().min(16),
+    expiresInSeconds: z.number().int().positive(),
+  }),
+);
+export type SocketTokenResponse = z.infer<typeof SocketTokenResponseSchema>;
