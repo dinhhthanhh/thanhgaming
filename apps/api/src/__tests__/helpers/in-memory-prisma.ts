@@ -515,12 +515,17 @@ export class InMemoryPrismaStore {
           const sliced = take !== undefined ? filtered.slice(0, take) : filtered;
           return sliced.map((r) => {
             const owner = this.players.get(r.ownerPlayerId) ?? { displayName: 'Chủ phòng' };
-            const members = Array.from(this.roomMembers.values()).filter(
-              (m) =>
-                m.roomId === r.id &&
-                m.status === 'active' &&
-                m.role !== 'spectator' &&
-                m.role !== 'referee',
+            const activeMembers = Array.from(this.roomMembers.values())
+              .filter((m) => m.roomId === r.id && m.status === 'active')
+              .sort((a, b) => a.joinedAt.getTime() - b.joinedAt.getTime())
+              .map((m) => ({
+                ...m,
+                player: {
+                  displayName: this.players.get(m.playerId)?.displayName ?? 'Người chơi',
+                },
+              }));
+            const seatedMembers = activeMembers.filter(
+              (m) => m.role !== 'spectator' && m.role !== 'referee',
             );
             const tRow = Array.from(this.tournaments.values()).find((t) => t.roomId === r.id);
             const stages = tRow
@@ -536,9 +541,9 @@ export class InMemoryPrismaStore {
             return {
               ...r,
               owner,
-              members,
+              members: activeMembers,
               tournament: tRow ? { ...tRow, stages } : null,
-              _count: { members: members.length },
+              _count: { members: seatedMembers.length },
             };
           });
         },

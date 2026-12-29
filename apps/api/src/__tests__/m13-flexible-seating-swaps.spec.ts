@@ -183,6 +183,15 @@ describe('M13 API Integration — Ceiling-Only Seating, Ready-Only Start & Conse
     const p3Id: string = p3.body.data.player.id;
     const p5Id: string = p5.body.data.player.id;
 
+    // 2b. Public rooms endpoint exposes seated playerNames & spectator count/names
+    const publicWithSpectator = await request(server).get('/api/v1/rooms/public').expect(200);
+    const listedRoom = publicWithSpectator.body.data.find((r: { id: string }) => r.id === roomId);
+    expect(listedRoom).toBeDefined();
+    expect(listedRoom.playerNames).toEqual(expect.arrayContaining(['Ngựa 2', 'Ngựa 3', 'Ngựa 4']));
+    expect(listedRoom.playerNames).toHaveLength(4);
+    expect(listedRoom.spectatorCount).toBe(1);
+    expect(listedRoom.spectatorNames).toEqual(['Khán Giả 5']);
+
     // 3. Stage start fails if only Owner is ready (1/4 ready < minPlayers 2)
     const snapBefore = await request(server)
       .get(`/api/v1/rooms/${roomId}/snapshot`)

@@ -222,6 +222,9 @@ export const PublicRoomListItemSchema = z.object({
   allowSpectators: z.boolean(),
   ownerPlayerId: z.string().uuid(),
   hostDisplayName: z.string(),
+  playerNames: z.array(z.string()).default([]),
+  spectatorCount: z.number().int().nonnegative().default(0),
+  spectatorNames: z.array(z.string()).default([]),
   createdAt: z.string().datetime(),
 });
 export type PublicRoomListItem = z.infer<typeof PublicRoomListItemSchema>;

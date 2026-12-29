@@ -361,6 +361,42 @@ export function PublicRoomsBrowser() {
                       {room.activePlayers}/{room.maxPlayers} ghế
                     </span>
                   </div>
+
+                  {room.playerNames.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="font-semibold text-slate-400">Đang trong phòng:</span>
+                      {room.playerNames.map((name, i) => (
+                        <span
+                          key={`${room.id}-p-${i}`}
+                          className="rounded-md border border-slate-700/80 bg-slate-900 px-1.5 py-0.5 font-semibold text-slate-200"
+                        >
+                          {name}
+                        </span>
+                      ))}
+                      {room.activePlayers > room.playerNames.length && (
+                        <span className="text-slate-400">
+                          +{room.activePlayers - room.playerNames.length}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {(room.allowSpectators || room.spectatorCount > 0) && (
+                    <div className="flex flex-wrap items-center gap-1 text-[11px] text-indigo-200/90">
+                      <Eye className="h-3 w-3 shrink-0 text-indigo-400" />
+                      {room.spectatorCount > 0 ? (
+                        <span>
+                          <strong>{room.spectatorCount} khán giả:</strong>{' '}
+                          {room.spectatorNames.join(', ')}
+                          {room.spectatorCount > room.spectatorNames.length
+                            ? ` +${room.spectatorCount - room.spectatorNames.length}`
+                            : ''}
+                        </span>
+                      ) : (
+                        <span className="text-slate-500">0 khán giả</span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {isMine ? (

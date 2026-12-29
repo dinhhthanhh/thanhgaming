@@ -950,6 +950,15 @@ export class RoomsService {
       },
       include: {
         owner: { select: { displayName: true } },
+        members: {
+          where: { status: 'active' },
+          orderBy: { joinedAt: 'asc' },
+          take: 30,
+          select: {
+            role: true,
+            player: { select: { displayName: true } },
+          },
+        },
         _count: {
           select: {
             members: {
@@ -977,6 +986,8 @@ export class RoomsService {
 
     return rooms.map((r) => {
       const firstStage = r.tournament?.stages[0] ?? null;
+      const seated = r.members.filter((m) => m.role !== 'spectator' && m.role !== 'referee');
+      const spectators = r.members.filter((m) => m.role === 'spectator' || m.role === 'referee');
       return {
         id: r.id,
         roomCode: r.roomCode,
@@ -992,6 +1003,9 @@ export class RoomsService {
         allowSpectators: r.allowSpectators,
         ownerPlayerId: r.ownerPlayerId,
         hostDisplayName: r.owner.displayName,
+        playerNames: seated.slice(0, 8).map((m) => m.player.displayName),
+        spectatorCount: spectators.length,
+        spectatorNames: spectators.slice(0, 8).map((m) => m.player.displayName),
         createdAt: r.createdAt.toISOString(),
       };
     });

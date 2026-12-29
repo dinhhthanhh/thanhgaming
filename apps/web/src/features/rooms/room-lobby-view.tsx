@@ -143,6 +143,8 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
   const [activeSocket, setActiveSocket] = useState<Socket | null>(null);
   const socketRef = useRef<Socket | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const joinNoticeTimerRef = useRef<number | null>(null);
+  const seenMemberIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     return () => {
@@ -150,8 +152,15 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
       }
+      if (joinNoticeTimerRef.current !== null) {
+        window.clearTimeout(joinNoticeTimerRef.current);
+        joinNoticeTimerRef.current = null;
+      }
     };
   }, []);
+
+  const [joinNotice, setJoinNotice] = useState<string | null>(null);
+  const [showHeaderSpectators, setShowHeaderSpectators] = useState(false);
 
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -259,6 +268,11 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     };
   }, [roomId]);
 
+  useEffect(() => {
+    if (!snapshot) return;
+    seenMemberIdsRef.current = new Set(snapshot.members.map((m) => m.playerId));
+  }, [snapshot]);
+
   // Live Socket.IO subscription & automatic reconnect snapshot recovery
   const viewerId = viewer?.id ?? null;
   const canConnectSocket = Boolean(
@@ -325,7 +339,24 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     });
 
     socket.on('room:member:joined', (member: RoomMemberPublic) => {
+      const isNewcomer =
+        member.playerId !== viewerId && !seenMemberIdsRef.current.has(member.playerId);
+      seenMemberIdsRef.current.add(member.playerId);
       setSnapshot((prev) => applyMemberUpdateToSnapshot(prev, member, viewerId));
+      if (isNewcomer) {
+        const msg =
+          member.role === 'spectator'
+            ? `${member.displayName} vừa vào phòng (Khán giả)`
+            : `${member.displayName} vừa vào ghế chơi!`;
+        setJoinNotice(msg);
+        if (joinNoticeTimerRef.current !== null) {
+          window.clearTimeout(joinNoticeTimerRef.current);
+        }
+        joinNoticeTimerRef.current = window.setTimeout(() => {
+          joinNoticeTimerRef.current = null;
+          setJoinNotice(null);
+        }, 5_000);
+      }
     });
 
     socket.on('room:member:updated', (member: RoomMemberPublic) => {
@@ -796,15 +827,216 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     selfMember.role !== 'spectator' &&
     selfMember.role !== 'referee' &&
     room.status === 'waiting';
-  const readyCount = members.filter(
-    (m) => m.role !== 'spectator' && m.role !== 'referee' && m.isReady,
-  ).length;
-  const spectatorCount = members.filter((m) => m.role === 'spectator').length;
+  const seatedMembers = members.filter((m) => m.role !== 'spectator' && m.role !== 'referee');
+  const spectatorMembers = members.filter((m) => m.role === 'spectator' || m.role === 'referee');
+  const readyCount = seatedMembers.filter((m) => m.isReady).length;
+  const spectatorCount = spectatorMembers.length;
   const openSeats = Math.max(0, room.maxPlayers - room.activePlayers);
   const canJoinAsPlayer = room.status === 'waiting' && openSeats > 0;
 
+  const renderMemberRow = (member: RoomMemberPublic) => {
+    const isSelf = viewer?.id === member.playerId;
+    const isOnline = member.isBot || onlineSet.has(member.playerId);
+    const isRowBusy = busyMemberId === member.memberId;
+
+    const isTargetOwner = member.playerId === room.ownerPlayerId || member.role === 'owner';
+    const canEditRole = isOwner && !isSelf && !member.isBot && !isTargetOwner && isRoomOpen;
+    const canKickTarget =
+      isRoomOpen &&
+      !isSelf &&
+      !member.isBot &&
+      !isTargetOwner &&
+      (isOwner || (viewerRole === 'co_host' && member.role !== 'co_host'));
+    const canBanTarget = isRoomOpen && !isSelf && !member.isBot && !isTargetOwner && isOwner;
+    const canRemoveBot =
+      member.isBot && room.status === 'waiting' && (isOwner || viewerRole === 'co_host');
+
+    const selfIsSeated =
+      selfMember !== null && selfMember.role !== 'spectator' && selfMember.role !== 'referee';
+    const selfIsReferee = selfMember?.role === 'referee';
+    const targetIsSeated = member.role !== 'spectator' && member.role !== 'referee';
+    const targetIsReferee = member.role === 'referee';
+    const canRequestSeat =
+      room.status === 'waiting' &&
+      room.allowSpectators &&
+      selfMember !== null &&
+      !isSelf &&
+      !member.isBot &&
+      !targetIsReferee;
+    const hasPendingToTarget = outgoingSeatRequests.some(
+      (r) => r.targetPlayerId === member.playerId,
+    );
+    const showSwapBtn = canRequestSeat && !selfIsReferee && selfIsSeated !== targetIsSeated;
+    const showMoveToSpecBtn = canRequestSeat && targetIsSeated;
+    const isSeatTargetBusy = busyTargetPlayerId === member.playerId;
+
+    return (
+      <div
+        key={member.memberId}
+        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+      >
+        <div className="flex items-center gap-3">
+          <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-indigo-500/20 text-xs font-bold text-indigo-200 ring-1 ring-indigo-500/30">
+            {member.isBot ? (
+              <Bot className="h-5 w-5 text-cyan-300" />
+            ) : (
+              member.displayName.slice(0, 2).toUpperCase()
+            )}
+            <span
+              title={isOnline ? 'Đang trực tuyến' : 'Chưa kết nối trực tiếp'}
+              className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full ring-2 ring-slate-950 ${
+                isOnline ? 'bg-emerald-400' : 'bg-slate-600'
+              }`}
+            />
+          </div>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-bold text-white">{member.displayName}</span>
+              {isSelf && (
+                <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-300">
+                  Bạn
+                </span>
+              )}
+              {member.isBot && (
+                <span className="inline-flex items-center gap-1 rounded bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-bold text-cyan-300">
+                  <Bot className="h-3 w-3" />
+                  Bot AI
+                </span>
+              )}
+              {member.role === 'spectator' || member.role === 'referee' ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-300">
+                  <Eye className="h-3 w-3" />
+                  {member.role === 'referee' ? 'Trọng tài' : 'Đang xem'}
+                </span>
+              ) : (
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    member.isReady
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : 'bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  {member.isReady ? 'Sẵn sàng ✓' : 'Đang chuẩn bị'}
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs text-slate-400">
+              {ROOM_ROLE_LABELS[member.role]}
+              {member.isBot
+                ? ' · Máy tự động thông minh'
+                : member.isGuest
+                  ? ' · Khách chơi nhanh'
+                  : ' · Thành viên'}
+            </p>
+          </div>
+        </div>
+
+        {(canEditRole || canKickTarget || canBanTarget || canRemoveBot || canRequestSeat) && (
+          <div className="flex flex-wrap items-center gap-2">
+            {hasPendingToTarget ? (
+              <span className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-200">
+                Đang chờ đồng ý...
+              </span>
+            ) : (
+              <>
+                {showSwapBtn && (
+                  <button
+                    type="button"
+                    disabled={isSeatTargetBusy}
+                    onClick={() => void handleSendSeatRequest(member, 'swap_seat')}
+                    className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                    {selfIsSeated ? 'Mời đổi chỗ' : 'Xin đổi chỗ'}
+                  </button>
+                )}
+                {showMoveToSpecBtn && (
+                  <button
+                    type="button"
+                    disabled={isSeatTargetBusy}
+                    onClick={() => void handleSendSeatRequest(member, 'move_to_spectator')}
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1.5 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25 disabled:opacity-50"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    {selfIsSeated ? 'Mời lên khán giả' : 'Yêu cầu lên khán giả'}
+                  </button>
+                )}
+              </>
+            )}
+            {canRemoveBot && (
+              <button
+                type="button"
+                disabled={isRowBusy}
+                onClick={() => void handleRemoveBot(member)}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
+              >
+                <UserMinus className="h-3.5 w-3.5" />
+                Cho Bot nghỉ
+              </button>
+            )}
+            {canEditRole && (
+              <select
+                aria-label={`Đổi vai trò của ${member.displayName}`}
+                disabled={isRowBusy}
+                value={member.role}
+                onChange={(e) =>
+                  void handleRoleChange(member, e.target.value as AssignableRoomRole)
+                }
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 outline-none focus:border-indigo-400 disabled:opacity-50"
+              >
+                {ASSIGNABLE_ROLES.map((roleOpt) => (
+                  <option
+                    key={roleOpt}
+                    value={roleOpt}
+                    disabled={roleOpt === 'co_host' && member.isGuest}
+                  >
+                    {ROOM_ROLE_LABELS[roleOpt]}
+                    {roleOpt === 'co_host' && member.isGuest ? ' (cần đăng nhập)' : ''}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {canKickTarget && (
+              <button
+                type="button"
+                disabled={isRowBusy}
+                onClick={() => void handleModeration(member, 'kick')}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-50"
+              >
+                <UserMinus className="h-3.5 w-3.5" />
+                Mời ra
+              </button>
+            )}
+            {canBanTarget && (
+              <button
+                type="button"
+                disabled={isRowBusy}
+                onClick={() => void handleModeration(member, 'ban')}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
+              >
+                <Ban className="h-3.5 w-3.5" />
+                Chặn
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-6">
+      {joinNotice && (
+        <div
+          role="status"
+          className="inline-flex items-center gap-2 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-4 py-1.5 text-xs font-bold text-emerald-200"
+        >
+          <Users className="h-3.5 w-3.5 text-emerald-300" />
+          <span>{joinNotice}</span>
+        </div>
+      )}
+
       {feedback && (feedback.kind === 'error' || room.status === 'waiting') && (
         <div
           role="alert"
@@ -1111,6 +1343,79 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
           </div>
         </div>
 
+        {/* Thanh tên người chơi & khán giả nhanh (luôn hiện cả khi đang đấu) */}
+        {members.length > 0 && (
+          <div className="mt-4 space-y-2 rounded-2xl border border-slate-800/80 bg-slate-950/60 px-4 py-3 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 font-bold text-slate-400">Trên bàn:</span>
+              {seatedMembers.map((m) => {
+                const isOnline = m.isBot || onlineSet.has(m.playerId);
+                return (
+                  <span
+                    key={m.memberId}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-900 px-2.5 py-0.5 font-semibold text-slate-100"
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        isOnline ? 'bg-emerald-400' : 'bg-slate-600'
+                      }`}
+                    />
+                    {m.isBot && <Bot className="h-3 w-3 text-cyan-300" />}
+                    <span>{m.displayName}</span>
+                    {viewer?.id === m.playerId && (
+                      <span className="text-[10px] text-indigo-300">(Bạn)</span>
+                    )}
+                    {room.status === 'waiting' && m.isReady && (
+                      <span className="text-[10px] text-emerald-300">✓</span>
+                    )}
+                  </span>
+                );
+              })}
+            </div>
+
+            {(room.allowSpectators || spectatorCount > 0) && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowHeaderSpectators((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-0.5 font-semibold text-indigo-200 transition hover:bg-indigo-500/20"
+                >
+                  <Eye className="h-3 w-3 text-indigo-300" />
+                  Xem danh sách khán giả ({spectatorCount})
+                </button>
+                <a
+                  href="#room-spectators-panel"
+                  className="text-[11px] font-medium text-slate-400 underline-offset-2 hover:text-indigo-200 hover:underline"
+                >
+                  Mở bảng chi tiết ↓
+                </a>
+                {(showHeaderSpectators || (spectatorCount > 0 && spectatorCount <= 6)) && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {spectatorMembers.length === 0 ? (
+                      <span className="text-[11px] text-slate-500">Chưa có khán giả nào.</span>
+                    ) : (
+                      spectatorMembers.map((m) => (
+                        <span
+                          key={m.memberId}
+                          className="inline-flex items-center gap-1 rounded-full border border-indigo-500/25 bg-slate-900/90 px-2 py-0.5 text-[11px] font-medium text-indigo-100"
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              onlineSet.has(m.playerId) ? 'bg-emerald-400' : 'bg-slate-600'
+                            }`}
+                          />
+                          {m.displayName}
+                          {viewer?.id === m.playerId ? ' (Bạn)' : ''}
+                        </span>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {confirmCloseOpen && isOwner && isRoomOpen && (
           <div className="mt-4 flex flex-wrap items-end justify-between gap-3 rounded-2xl border border-rose-500/40 bg-rose-950/30 p-4">
             <div className="min-w-[240px] flex-1">
@@ -1389,228 +1694,58 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
         onSnapshotRefresh={refreshSnapshotOnly}
       />
 
-      {/* Danh sách người chơi trong phòng */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-bold text-white">
-              Người chơi trong sảnh ({members.length})
-            </h2>
-            <p className="text-xs text-slate-400">
-              Danh sách tự động cập nhật ngay khi có bạn mới vào phòng hoặc bấm sẵn sàng.
-            </p>
+      {/* Danh sách người chơi trên bàn & Danh sách khán giả tách riêng */}
+      <div className="grid gap-4 lg:grid-cols-12">
+        <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6 lg:col-span-7">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-white">
+                Người chơi trên bàn ({seatedMembers.length}/{room.maxPlayers} ghế)
+              </h2>
+              <p className="text-xs text-slate-400">
+                Danh sách tự động cập nhật ngay khi có bạn mới vào phòng hoặc bấm sẵn sàng.
+              </p>
+            </div>
           </div>
-        </div>
 
-        {members.length === 0 ? (
-          <p className="mt-4 text-sm text-slate-400">Chưa có ai trong phòng.</p>
-        ) : (
-          <div className="mt-4 divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950/50">
-            {members.map((member) => {
-              const isSelf = viewer?.id === member.playerId;
-              const isOnline = member.isBot || onlineSet.has(member.playerId);
-              const isRowBusy = busyMemberId === member.memberId;
+          {seatedMembers.length === 0 ? (
+            <p className="mt-4 text-sm text-slate-400">Chưa có người chơi nào ngồi ghế.</p>
+          ) : (
+            <div className="mt-4 divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950/50">
+              {seatedMembers.map((member) => renderMemberRow(member))}
+            </div>
+          )}
+        </section>
 
-              const isTargetOwner =
-                member.playerId === room.ownerPlayerId || member.role === 'owner';
-              const canEditRole =
-                isOwner && !isSelf && !member.isBot && !isTargetOwner && isRoomOpen;
-              const canKickTarget =
-                isRoomOpen &&
-                !isSelf &&
-                !member.isBot &&
-                !isTargetOwner &&
-                (isOwner || (viewerRole === 'co_host' && member.role !== 'co_host'));
-              const canBanTarget =
-                isRoomOpen && !isSelf && !member.isBot && !isTargetOwner && isOwner;
-              const canRemoveBot =
-                member.isBot && room.status === 'waiting' && (isOwner || viewerRole === 'co_host');
+        {(room.allowSpectators || spectatorMembers.length > 0) && (
+          <section
+            id="room-spectators-panel"
+            className="rounded-2xl border border-indigo-500/25 bg-slate-900/70 p-6 lg:col-span-5"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 className="inline-flex items-center gap-2 text-lg font-bold text-white">
+                  <Eye className="h-4 w-4 text-indigo-400" />
+                  Danh sách khán giả ({spectatorMembers.length})
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Khán giả có thể xem trực tiếp và xin đổi chỗ khi bàn còn chờ.
+                </p>
+              </div>
+            </div>
 
-              const selfIsSeated =
-                selfMember !== null &&
-                selfMember.role !== 'spectator' &&
-                selfMember.role !== 'referee';
-              const selfIsReferee = selfMember?.role === 'referee';
-              const targetIsSeated = member.role !== 'spectator' && member.role !== 'referee';
-              const targetIsReferee = member.role === 'referee';
-              const canRequestSeat =
-                room.status === 'waiting' &&
-                room.allowSpectators &&
-                selfMember !== null &&
-                !isSelf &&
-                !member.isBot &&
-                !targetIsReferee;
-              const hasPendingToTarget = outgoingSeatRequests.some(
-                (r) => r.targetPlayerId === member.playerId,
-              );
-              const showSwapBtn =
-                canRequestSeat && !selfIsReferee && selfIsSeated !== targetIsSeated;
-              const showMoveToSpecBtn = canRequestSeat && targetIsSeated;
-              const isSeatTargetBusy = busyTargetPlayerId === member.playerId;
-
-              return (
-                <div
-                  key={member.memberId}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-indigo-500/20 text-xs font-bold text-indigo-200 ring-1 ring-indigo-500/30">
-                      {member.isBot ? (
-                        <Bot className="h-5 w-5 text-cyan-300" />
-                      ) : (
-                        member.displayName.slice(0, 2).toUpperCase()
-                      )}
-                      <span
-                        title={isOnline ? 'Đang trực tuyến' : 'Chưa kết nối trực tiếp'}
-                        className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full ring-2 ring-slate-950 ${
-                          isOnline ? 'bg-emerald-400' : 'bg-slate-600'
-                        }`}
-                      />
-                    </div>
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-bold text-white">{member.displayName}</span>
-                        {isSelf && (
-                          <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-300">
-                            Bạn
-                          </span>
-                        )}
-                        {member.isBot && (
-                          <span className="inline-flex items-center gap-1 rounded bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-bold text-cyan-300">
-                            <Bot className="h-3 w-3" />
-                            Bot AI
-                          </span>
-                        )}
-                        {member.role === 'spectator' ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-300">
-                            <Eye className="h-3 w-3" />
-                            Đang xem
-                          </span>
-                        ) : (
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                              member.isReady
-                                ? 'bg-emerald-500/15 text-emerald-300'
-                                : 'bg-slate-800 text-slate-400'
-                            }`}
-                          >
-                            {member.isReady ? 'Sẵn sàng ✓' : 'Đang chuẩn bị'}
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-0.5 text-xs text-slate-400">
-                        {ROOM_ROLE_LABELS[member.role]}
-                        {member.isBot
-                          ? ' · Máy tự động thông minh'
-                          : member.isGuest
-                            ? ' · Khách chơi nhanh'
-                            : ' · Thành viên'}
-                      </p>
-                    </div>
-                  </div>
-
-                  {(canEditRole ||
-                    canKickTarget ||
-                    canBanTarget ||
-                    canRemoveBot ||
-                    canRequestSeat) && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      {hasPendingToTarget ? (
-                        <span className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-200">
-                          Đang chờ đồng ý...
-                        </span>
-                      ) : (
-                        <>
-                          {showSwapBtn && (
-                            <button
-                              type="button"
-                              disabled={isSeatTargetBusy}
-                              onClick={() => void handleSendSeatRequest(member, 'swap_seat')}
-                              className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
-                            >
-                              <ArrowLeftRight className="h-3.5 w-3.5" />
-                              {selfIsSeated ? 'Mời đổi chỗ' : 'Xin đổi chỗ'}
-                            </button>
-                          )}
-                          {showMoveToSpecBtn && (
-                            <button
-                              type="button"
-                              disabled={isSeatTargetBusy}
-                              onClick={() =>
-                                void handleSendSeatRequest(member, 'move_to_spectator')
-                              }
-                              className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1.5 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25 disabled:opacity-50"
-                            >
-                              <Eye className="h-3.5 w-3.5" />
-                              {selfIsSeated ? 'Mời lên khán giả' : 'Yêu cầu lên khán giả'}
-                            </button>
-                          )}
-                        </>
-                      )}
-                      {canRemoveBot && (
-                        <button
-                          type="button"
-                          disabled={isRowBusy}
-                          onClick={() => void handleRemoveBot(member)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
-                        >
-                          <UserMinus className="h-3.5 w-3.5" />
-                          Cho Bot nghỉ
-                        </button>
-                      )}
-                      {canEditRole && (
-                        <select
-                          aria-label={`Đổi vai trò của ${member.displayName}`}
-                          disabled={isRowBusy}
-                          value={member.role}
-                          onChange={(e) =>
-                            void handleRoleChange(member, e.target.value as AssignableRoomRole)
-                          }
-                          className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 outline-none focus:border-indigo-400 disabled:opacity-50"
-                        >
-                          {ASSIGNABLE_ROLES.map((roleOpt) => (
-                            <option
-                              key={roleOpt}
-                              value={roleOpt}
-                              disabled={roleOpt === 'co_host' && member.isGuest}
-                            >
-                              {ROOM_ROLE_LABELS[roleOpt]}
-                              {roleOpt === 'co_host' && member.isGuest ? ' (cần đăng nhập)' : ''}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-
-                      {canKickTarget && (
-                        <button
-                          type="button"
-                          disabled={isRowBusy}
-                          onClick={() => void handleModeration(member, 'kick')}
-                          className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-50"
-                        >
-                          <UserMinus className="h-3.5 w-3.5" />
-                          Mời ra
-                        </button>
-                      )}
-                      {canBanTarget && (
-                        <button
-                          type="button"
-                          disabled={isRowBusy}
-                          onClick={() => void handleModeration(member, 'ban')}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
-                        >
-                          <Ban className="h-3.5 w-3.5" />
-                          Chặn
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+            {spectatorMembers.length === 0 ? (
+              <p className="mt-4 rounded-xl border border-dashed border-slate-800 bg-slate-950/40 px-4 py-6 text-center text-xs text-slate-400">
+                Chưa có khán giả nào đang ngồi xem.
+              </p>
+            ) : (
+              <div className="mt-4 divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950/50">
+                {spectatorMembers.map((member) => renderMemberRow(member))}
+              </div>
+            )}
+          </section>
         )}
-      </section>
+      </div>
     </div>
   );
 }
