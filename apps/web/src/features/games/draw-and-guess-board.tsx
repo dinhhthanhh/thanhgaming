@@ -586,8 +586,9 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
                         Chọn từ khóa bạn muốn vẽ!
                       </h3>
                       <p className="mt-0.5 text-xs text-slate-300">
-                        Nguồn: <strong>Từ điển Tiếng Việt</strong> (Dễ +100đ · Trung bình +125đ)
-                        &amp; <strong>Ca dao / Thành ngữ</strong> (Khó +150đ)
+                        Kho <strong>&gt;4.100 từ</strong>: <strong>Từ điển Tiếng Việt</strong> (Dễ
+                        +100đ · Trung bình +125đ) &amp; <strong>Ca dao / Tục ngữ</strong> (Khó
+                        +150đ)
                       </p>
                     </div>
 

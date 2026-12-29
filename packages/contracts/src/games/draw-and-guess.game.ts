@@ -15,7 +15,7 @@ import {
 
 export const DrawAndGuessConfigSchema = z.object({
   rounds: z.number().int().min(1).max(5).default(2),
-  drawDurationSeconds: z.number().int().min(45).max(120).default(75),
+  drawDurationSeconds: z.number().int().min(45).max(120).default(80),
 });
 export type DrawAndGuessConfig = z.infer<typeof DrawAndGuessConfigSchema>;
 

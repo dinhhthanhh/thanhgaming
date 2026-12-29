@@ -3,9 +3,12 @@ import {
   CO_CA_NGUA_COLORS,
   CO_CA_NGUA_HOME_COORDS,
   CO_CA_NGUA_RING_COORDS,
+  DrawAndGuessConfigSchema,
   HOME_START_PROGRESS,
   TRACK_LEN,
   VIETNAMESE_CA_DAO_HARD_WORDS,
+  VIETNAMESE_EASY_WORDS,
+  VIETNAMESE_MEDIUM_WORDS,
   applyCoCaNguaAction,
   applyDrawAndGuessAction,
   classifyVietnameseGuess,
@@ -13,6 +16,8 @@ import {
   createInitialCoCaNguaState,
   createInitialDrawAndGuessState,
   formatMaskedWord,
+  getBuiltinManifestByKey,
+  isFamilyFriendlyVietnameseWord,
   normalizeVietnameseGuess,
   pickWordChoicesForTurn,
   projectDrawGuessPrivateView,
@@ -248,5 +253,43 @@ describe('M12 — Vẽ & Đoán Từ (unlimited words, hints, diacritic-free & c
     if (!timeoutRes.ok) return;
     expect(timeoutRes.nextState.turnHistory).toHaveLength(2);
     expect(timeoutRes.nextState.turnHistory[1]?.pointsBySide).toEqual({ '1': 0, '2': 0, '3': 0 });
+  });
+
+  it('ships >1,000 clean, unique, family-friendly entries per difficulty tier and 1–5 rounds / 60-80-100s setup options', () => {
+    expect(VIETNAMESE_EASY_WORDS.length).toBeGreaterThan(1000);
+    expect(VIETNAMESE_MEDIUM_WORDS.length).toBeGreaterThan(1000);
+    expect(VIETNAMESE_CA_DAO_HARD_WORDS.length).toBeGreaterThan(1000);
+
+    const allEntries = [
+      ...VIETNAMESE_EASY_WORDS,
+      ...VIETNAMESE_MEDIUM_WORDS,
+      ...VIETNAMESE_CA_DAO_HARD_WORDS,
+    ];
+    const cleanLowerViRegex =
+      /^[a-zàáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ\s]+$/;
+    const seen = new Set<string>();
+
+    for (const entry of allEntries) {
+      expect(entry).toBe(entry.toLowerCase().trim());
+      expect(entry).toMatch(cleanLowerViRegex);
+      expect(isFamilyFriendlyVietnameseWord(entry)).toBe(true);
+      const norm = normalizeVietnameseGuess(entry);
+      expect(norm.length).toBeGreaterThan(0);
+      expect(seen.has(norm)).toBe(false);
+      seen.add(norm);
+    }
+    expect(seen.size).toBe(allEntries.length);
+
+    const manifest = getBuiltinManifestByKey('draw-and-guess');
+    expect(manifest).toBeDefined();
+    expect(manifest?.defaultConfig).toEqual({ rounds: 2, drawDurationSeconds: 80 });
+
+    const roundsField = manifest?.uiConfigFields.find((f) => f.key === 'rounds');
+    const durationField = manifest?.uiConfigFields.find((f) => f.key === 'drawDurationSeconds');
+    expect(roundsField?.options?.map((o) => o.value)).toEqual([1, 2, 3, 4, 5]);
+    expect(durationField?.defaultValue).toBe(80);
+    expect(durationField?.options?.map((o) => o.value)).toEqual([60, 80, 100]);
+
+    expect(DrawAndGuessConfigSchema.parse({})).toEqual({ rounds: 2, drawDurationSeconds: 80 });
   });
 });

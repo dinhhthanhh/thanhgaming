@@ -1320,7 +1320,7 @@ export class TournamentsService implements OnModuleDestroy {
                   const drawSec =
                     typeof transition.nextState['drawDurationSeconds'] === 'number'
                       ? transition.nextState['drawDurationSeconds']
-                      : 75;
+                      : 80;
                   nextTurnDeadlineAt = new Date(Date.now() + drawSec * 1000);
                 }
               } else {

@@ -1,5 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { type DrawGuessOnlineWordPools, normalizeVietnameseGuess } from '@thanhgaming/contracts';
+import {
+  type DrawGuessOnlineWordPools,
+  isFamilyFriendlyVietnameseWord,
+  normalizeVietnameseGuess,
+} from '@thanhgaming/contracts';
 import { API_ENV_CONFIG, type ApiEnvConfig } from '../../config/env.config.js';
 
 const MAX_CACHE_SIZE = 80;
@@ -129,6 +133,9 @@ export class DrawWordService {
         continue;
       }
       const lower = cleaned.toLowerCase();
+      if (!isFamilyFriendlyVietnameseWord(lower)) {
+        continue;
+      }
       const norm = normalizeVietnameseGuess(lower);
       if (norm.length < opts.minChars || this.seenNormalized.has(norm)) {
         continue;
@@ -168,9 +175,9 @@ export class DrawWordService {
       if (idiomsRes.status === 'fulfilled') {
         this.pushFilteredEntries(this.idiomsCache, idiomsRes.value, {
           minWords: 3,
-          maxWords: 7,
+          maxWords: 9,
           minChars: 8,
-          maxChars: 36,
+          maxChars: 48,
         });
       }
     } catch {

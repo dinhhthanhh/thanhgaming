@@ -148,7 +148,7 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
     version: '1.0.0',
     name: 'Vẽ & Đoán Từ',
     description:
-      'Lần lượt từng người chọn từ Dễ (100đ) hoặc Trung bình (125đ) từ Từ điển Tiếng Việt, hoặc Khó (150đ) từ kho Ca dao / Thành ngữ rồi vẽ cho cả phòng đoán không dấu! Hết lượt công bố đáp án cùng điểm cộng của từng người qua mọi vòng.',
+      'Kho >4.100 từ tiếng Việt & ca dao tục ngữ (>1.100 mục mỗi cấp độ)! Tùy chọn 1–5 vòng, 60/80/100s mỗi lượt: chọn Dễ (100đ), Trung bình (125đ) hoặc Khó (150đ) rồi vẽ cho cả phòng đoán không dấu, công bố đáp án & bảng điểm qua từng vòng.',
     category: 'party',
     experienceCategory: 'party_ffa',
     supportedPlayModes: ['head_to_head'],
@@ -164,7 +164,7 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
       rounds: 'number (1..5)',
       drawDurationSeconds: 'number (45..120)',
     },
-    defaultConfig: { rounds: 2, drawDurationSeconds: 75 },
+    defaultConfig: { rounds: 2, drawDurationSeconds: 80 },
     uiConfigFields: [
       {
         key: 'rounds',
@@ -174,18 +174,20 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
         options: [
           { value: 1, labelVi: '1 vòng (Chơi nhanh)' },
           { value: 2, labelVi: '2 vòng (Chuẩn vui nhộn)' },
-          { value: 3, labelVi: '3 vòng (Đại tiệc họa sĩ)' },
+          { value: 3, labelVi: '3 vòng (Kịch tính)' },
+          { value: 4, labelVi: '4 vòng (Đấu dài hơi)' },
+          { value: 5, labelVi: '5 vòng (Đại tiệc họa sĩ)' },
         ],
       },
       {
         key: 'drawDurationSeconds',
         labelVi: 'Thời gian mỗi lượt vẽ',
         kind: 'select',
-        defaultValue: 75,
+        defaultValue: 80,
         options: [
           { value: 60, labelVi: '60 giây (Nhịp nhanh)' },
-          { value: 75, labelVi: '75 giây (Chuẩn)' },
-          { value: 90, labelVi: '90 giây (Thoải mái sáng tạo)' },
+          { value: 80, labelVi: '80 giây (Chuẩn)' },
+          { value: 100, labelVi: '100 giây (Thoải mái sáng tạo)' },
         ],
       },
     ],
