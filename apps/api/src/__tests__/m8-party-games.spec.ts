@@ -144,10 +144,20 @@ describe('M8 HTTP E2E — Hidden-State Isolation (UNO & Mèo Nổ) & Bot Turns',
       .send({ roomCode, displayName: 'Khách 2' })
       .expect(200);
     const g2Cookie = extractSetCookieValue(g2Join.headers);
-
     await request(server)
+      .post(`/api/v1/rooms/${roomId}/ready`)
+      .set('Cookie', g2Cookie)
+      .send({ ready: true })
+      .expect(200);
+
+    const g3Join = await request(server)
       .post('/api/v1/rooms/join')
       .send({ roomCode, displayName: 'Khách 3' })
+      .expect(200);
+    await request(server)
+      .post(`/api/v1/rooms/${roomId}/ready`)
+      .set('Cookie', extractSetCookieValue(g3Join.headers))
+      .send({ ready: true })
       .expect(200);
 
     const specJoin = await request(server)

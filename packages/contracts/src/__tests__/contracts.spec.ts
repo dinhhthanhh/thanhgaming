@@ -143,7 +143,7 @@ describe('@thanhgaming/contracts — Mode-first & M1 schemas', () => {
       expect(parsedCreate.data.name).toBe('Giải Caro');
       expect(parsedCreate.data.password).toBeUndefined();
       expect(parsedCreate.data.visibility).toBe('private');
-      expect(parsedCreate.data.maxPlayers).toBe(100);
+      expect(parsedCreate.data.maxPlayers).toBeUndefined();
     }
 
     const parsedJoin = JoinRoomRequestSchema.safeParse({

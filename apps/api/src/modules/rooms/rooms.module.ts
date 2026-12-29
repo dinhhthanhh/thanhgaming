@@ -18,16 +18,21 @@ import {
 import {
   AddBotRequestSchema,
   CreateRoomRequestSchema,
+  CreateSeatChangeRequestSchema,
   JoinRoomRequestSchema,
   type JoinRoomResponse,
   ModerationActionRequestSchema,
   type PublicRoomsListResponse,
   PublicRoomsQuerySchema,
+  RespondSeatChangeRequestSchema,
   type RoomMemberMutationResponse,
   type RoomMembersPageResponse,
   RoomMembersQuerySchema,
   type RoomResponse,
   type RoomSnapshotResponse,
+  type SeatChangeCancelResponse,
+  type SeatChangeRequestResponse,
+  type SeatChangeRespondResponse,
   SetReadyRequestSchema,
   SwitchSeatRequestSchema,
   UpdateMemberRoleRequestSchema,
@@ -179,6 +184,54 @@ export class RoomsController {
     const input = parseWithSchema(SwitchSeatRequestSchema, body);
     const updated = await this.roomsService.switchSeat(roomId, actor, input.seat);
     return { data: updated, meta: { requestId } };
+  }
+
+  @Post(':roomId/seat-requests')
+  @UseGuards(RequireAuthGuard)
+  async createSeatRequest(
+    @Param('roomId') roomId: string,
+    @CurrentActor() actor: AuthenticatedActor,
+    @Body() body: unknown,
+    @Req() req: RequestWithContext,
+  ): Promise<SeatChangeRequestResponse> {
+    const requestId = getOrCreateRequestId(req);
+    const input = parseWithSchema(CreateSeatChangeRequestSchema, body);
+    const created = await this.roomsService.createSeatChangeRequest(roomId, actor, input);
+    return { data: created, meta: { requestId } };
+  }
+
+  @Post(':roomId/seat-requests/:requestId/respond')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(RequireAuthGuard)
+  async respondSeatRequest(
+    @Param('roomId') roomId: string,
+    @Param('requestId') seatRequestId: string,
+    @CurrentActor() actor: AuthenticatedActor,
+    @Body() body: unknown,
+    @Req() req: RequestWithContext,
+  ): Promise<SeatChangeRespondResponse> {
+    const requestId = getOrCreateRequestId(req);
+    const input = parseWithSchema(RespondSeatChangeRequestSchema, body);
+    const result = await this.roomsService.respondSeatChangeRequest(
+      roomId,
+      seatRequestId,
+      actor,
+      input.decision,
+    );
+    return { data: result, meta: { requestId } };
+  }
+
+  @Delete(':roomId/seat-requests/:requestId')
+  @UseGuards(RequireAuthGuard)
+  async cancelSeatRequest(
+    @Param('roomId') roomId: string,
+    @Param('requestId') seatRequestId: string,
+    @CurrentActor() actor: AuthenticatedActor,
+    @Req() req: RequestWithContext,
+  ): Promise<SeatChangeCancelResponse> {
+    const requestId = getOrCreateRequestId(req);
+    const result = await this.roomsService.cancelSeatChangeRequest(roomId, seatRequestId, actor);
+    return { data: result, meta: { requestId } };
   }
 
   @Post(':roomId/ready')

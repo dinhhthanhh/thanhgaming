@@ -145,10 +145,20 @@ describe('M5 End-to-End Tournament Orchestration — Multi-Stage Elimination & H
       .send({ roomCode, displayName: 'Khách Siêu Tốc' })
       .expect(200);
     const g1Cookie = extractSetCookieValue(g1Join.headers);
-
     await request(server)
+      .post(`/api/v1/rooms/${roomId}/ready`)
+      .set('Cookie', g1Cookie)
+      .send({ ready: true })
+      .expect(200);
+
+    const g2Join = await request(server)
       .post('/api/v1/rooms/join')
       .send({ roomCode, displayName: 'Khách Bỏ Cuộc' })
+      .expect(200);
+    await request(server)
+      .post(`/api/v1/rooms/${roomId}/ready`)
+      .set('Cookie', extractSetCookieValue(g2Join.headers))
+      .send({ ready: true })
       .expect(200);
 
     // Reject adding incompatible head_to_head game (caro) to an elimination tournament
@@ -302,11 +312,21 @@ describe('M5 End-to-End Tournament Orchestration — Multi-Stage Elimination & H
       .set('Authorization', 'Bearer cohost-token')
       .send({ roomCode })
       .expect(200);
+    await request(server)
+      .post(`/api/v1/rooms/${roomId}/ready`)
+      .set('Authorization', 'Bearer cohost-token')
+      .send({ ready: true })
+      .expect(200);
 
     await request(server)
       .post('/api/v1/rooms/join')
       .set('Authorization', 'Bearer player3-token')
       .send({ roomCode })
+      .expect(200);
+    await request(server)
+      .post(`/api/v1/rooms/${roomId}/ready`)
+      .set('Authorization', 'Bearer player3-token')
+      .send({ ready: true })
       .expect(200);
 
     const caroVersionId = store.gameVersions.find((g) => g.game.gameKey === 'caro')!.id;
@@ -436,9 +456,14 @@ describe('M5 End-to-End Tournament Orchestration — Multi-Stage Elimination & H
     const roomCode: string = roomRes.body.data.roomCode;
     const tournamentId: string = roomRes.body.data.tournamentId;
 
-    await request(server)
+    const p2Join = await request(server)
       .post('/api/v1/rooms/join')
       .send({ roomCode, displayName: 'Kỳ Thủ 2' })
+      .expect(200);
+    await request(server)
+      .post(`/api/v1/rooms/${roomRes.body.data.id}/ready`)
+      .set('Cookie', extractSetCookieValue(p2Join.headers))
+      .send({ ready: true })
       .expect(200);
 
     const caroVersionId = store.gameVersions.find((g) => g.game.gameKey === 'caro')!.id;
@@ -522,7 +547,20 @@ describe('M5 End-to-End Tournament Orchestration — Multi-Stage Elimination & H
       .send({ roomCode: ludoCode })
       .expect(200);
     const g2Cookie = extractSetCookieValue(g2.headers);
-    await request(server).post('/api/v1/rooms/join').send({ roomCode: ludoCode }).expect(200);
+    await request(server)
+      .post(`/api/v1/rooms/${ludoRoom.body.data.id}/ready`)
+      .set('Cookie', g2Cookie)
+      .send({ ready: true })
+      .expect(200);
+    const g3 = await request(server)
+      .post('/api/v1/rooms/join')
+      .send({ roomCode: ludoCode })
+      .expect(200);
+    await request(server)
+      .post(`/api/v1/rooms/${ludoRoom.body.data.id}/ready`)
+      .set('Cookie', extractSetCookieValue(g3.headers))
+      .send({ ready: true })
+      .expect(200);
 
     const ludoVersionId = store.gameVersions.find((g) => g.game.gameKey === 'co-ca-ngua')!.id;
     const ludoStage = await request(server)
@@ -584,6 +622,12 @@ describe('M5 End-to-End Tournament Orchestration — Multi-Stage Elimination & H
       .expect(201);
 
     for (let gameIdx = 0; gameIdx < 12; gameIdx += 1) {
+      await request(server)
+        .post(`/api/v1/rooms/${caroRoom.body.data.id}/ready`)
+        .set('Cookie', oppCookie)
+        .send({ ready: true })
+        .expect(200);
+
       await request(server)
         .post(`/api/v1/stages/${caroStage.body.data.id}/start`)
         .set('Authorization', 'Bearer host-token')

@@ -71,7 +71,7 @@ export const CreateRoomRequestSchema = z.object({
     .max(128, 'Mật khẩu phòng tối đa 128 ký tự.')
     .optional()
     .or(z.literal('').transform(() => undefined)),
-  maxPlayers: z.coerce.number().int().min(1).max(10_000).default(100),
+  maxPlayers: z.coerce.number().int().min(1).max(10_000).optional(),
   allowGuests: z.boolean().default(true),
   allowSpectators: z.boolean().default(true),
   isBracket: z.boolean().default(false),
@@ -96,6 +96,35 @@ export const SwitchSeatRequestSchema = z.object({
   seat: z.enum(['player', 'spectator']),
 });
 export type SwitchSeatRequest = z.infer<typeof SwitchSeatRequestSchema>;
+
+export const SeatChangeRequestKindSchema = z.enum(['swap_seat', 'move_to_spectator']);
+export type SeatChangeRequestKind = z.infer<typeof SeatChangeRequestKindSchema>;
+
+export const CreateSeatChangeRequestSchema = z.object({
+  targetPlayerId: z.string().uuid(),
+  kind: SeatChangeRequestKindSchema,
+});
+export type CreateSeatChangeRequest = z.infer<typeof CreateSeatChangeRequestSchema>;
+
+export const RespondSeatChangeRequestSchema = z.object({
+  decision: z.enum(['accept', 'decline']),
+});
+export type RespondSeatChangeRequest = z.infer<typeof RespondSeatChangeRequestSchema>;
+
+export const SeatChangeRequestPublicSchema = z.object({
+  id: z.string().uuid(),
+  roomId: z.string().uuid(),
+  kind: SeatChangeRequestKindSchema,
+  requesterPlayerId: z.string().uuid(),
+  requesterDisplayName: z.string(),
+  requesterRole: RoomMemberRoleSchema,
+  targetPlayerId: z.string().uuid(),
+  targetDisplayName: z.string(),
+  targetRole: RoomMemberRoleSchema,
+  createdAt: z.string().datetime(),
+  expiresAt: z.string().datetime(),
+});
+export type SeatChangeRequestPublic = z.infer<typeof SeatChangeRequestPublicSchema>;
 
 export const AddBotRequestSchema = z.object({
   displayName: OptionalDisplayNameSchema,
@@ -219,3 +248,25 @@ export type RoomMembersPageResponse = z.infer<typeof RoomMembersPageResponseSche
 export const RoomMemberMutationResponseSchema =
   createApiSuccessEnvelopeSchema(RoomMemberPublicSchema);
 export type RoomMemberMutationResponse = z.infer<typeof RoomMemberMutationResponseSchema>;
+
+export const SeatChangeRequestResponseSchema = createApiSuccessEnvelopeSchema(
+  SeatChangeRequestPublicSchema,
+);
+export type SeatChangeRequestResponse = z.infer<typeof SeatChangeRequestResponseSchema>;
+
+export const SeatChangeRespondResponseSchema = createApiSuccessEnvelopeSchema(
+  z.object({
+    requestId: z.string().uuid(),
+    decision: z.enum(['accept', 'decline']),
+    updatedMembers: z.array(RoomMemberPublicSchema),
+  }),
+);
+export type SeatChangeRespondResponse = z.infer<typeof SeatChangeRespondResponseSchema>;
+
+export const SeatChangeCancelResponseSchema = createApiSuccessEnvelopeSchema(
+  z.object({
+    cancelled: z.literal(true),
+    requestId: z.string().uuid(),
+  }),
+);
+export type SeatChangeCancelResponse = z.infer<typeof SeatChangeCancelResponseSchema>;

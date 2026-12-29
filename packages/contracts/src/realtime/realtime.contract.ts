@@ -11,6 +11,7 @@ import {
   RoomCodeSchema,
   RoomMemberPublicSchema,
   RoomSummarySchema,
+  SeatChangeRequestPublicSchema,
 } from '../rooms/rooms.contract.js';
 
 export const StageBriefSchema = z.object({
@@ -49,6 +50,7 @@ export const RoomSnapshotSchema = z.object({
   room: RoomSummarySchema,
   members: z.array(RoomMemberPublicSchema),
   onlinePlayerIds: z.array(z.string().uuid()),
+  pendingSeatRequests: z.array(SeatChangeRequestPublicSchema).default([]),
   tournament: TournamentBriefSchema.nullable(),
   currentStage: StageBriefSchema.nullable(),
   serverNow: z.string().datetime(),
@@ -99,6 +101,12 @@ export const RoomMemberLeftEventSchema = z.object({
   reason: z.enum(['left', 'kicked', 'banned']),
 });
 export type RoomMemberLeftEvent = z.infer<typeof RoomMemberLeftEventSchema>;
+
+export const RoomSeatRequestsUpdatedEventSchema = z.object({
+  roomId: z.string().uuid(),
+  requests: z.array(SeatChangeRequestPublicSchema),
+});
+export type RoomSeatRequestsUpdatedEvent = z.infer<typeof RoomSeatRequestsUpdatedEventSchema>;
 
 export const RoomPresenceEventSchema = z.object({
   roomId: z.string().uuid(),

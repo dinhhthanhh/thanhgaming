@@ -121,6 +121,11 @@ describe('M12 API Integration — Draw & Guess & 4-Color Cờ Cá Ngựa', () =>
       .send({ roomCode: roomRes.body.data.roomCode, displayName: 'Khách Đoán' })
       .expect(200);
     const p2Cookie = extractSetCookieValue(p2Join.headers);
+    await request(server)
+      .post(`/api/v1/rooms/${roomRes.body.data.id}/ready`)
+      .set('Cookie', p2Cookie)
+      .send({ ready: true })
+      .expect(200);
 
     const stageId: string = (
       await request(server)

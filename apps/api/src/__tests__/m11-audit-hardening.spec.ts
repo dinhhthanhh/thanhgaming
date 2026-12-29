@@ -116,6 +116,11 @@ describe('M11 Audit Hardening — H2H Auto-Finalize, Countdown Guard, Owner Prot
       .send({ roomCode, displayName: 'Khách Đối Thủ' })
       .expect(200);
     const p2Cookie = extractSetCookieValue(p2Join.headers);
+    await request(server)
+      .post(`/api/v1/rooms/${roomId}/ready`)
+      .set('Cookie', p2Cookie)
+      .send({ ready: true })
+      .expect(200);
 
     const snap = await request(server)
       .get(`/api/v1/rooms/${roomId}/snapshot`)

@@ -61,7 +61,9 @@ export function JoinRoomForm() {
     setIsSubmitting(true);
     try {
       const joined = await joinRoom(parsed.data);
-      router.push(`/rooms/${joined.room.id}`);
+      router.push(
+        `/rooms/${joined.room.id}${joined.autoSeatedAsSpectator ? '?autoSpectator=1' : ''}`,
+      );
     } catch (err) {
       if (err instanceof ApiClientError) {
         setErrorMessage(err.message);

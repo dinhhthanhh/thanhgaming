@@ -32,6 +32,11 @@ import {
   type RoomSnapshot,
   RoomSnapshotResponseSchema,
   type RoomSummary,
+  SeatChangeCancelResponseSchema,
+  type SeatChangeRequestKind,
+  type SeatChangeRequestPublic,
+  SeatChangeRequestResponseSchema,
+  SeatChangeRespondResponseSchema,
   SessionRevokedResponseSchema,
   SocketTokenResponseSchema,
   type StageBrief,
@@ -289,6 +294,44 @@ export async function setRoomReadyHttp(roomId: string, ready: boolean): Promise<
     { method: 'POST', body: { ready } },
   );
   return envelope.data;
+}
+
+export async function createRoomSeatRequest(
+  roomId: string,
+  targetPlayerId: string,
+  kind: SeatChangeRequestKind,
+): Promise<SeatChangeRequestPublic> {
+  const envelope = await requestJson(
+    `/rooms/${encodeURIComponent(roomId)}/seat-requests`,
+    SeatChangeRequestResponseSchema,
+    { method: 'POST', body: { targetPlayerId, kind } },
+  );
+  return envelope.data;
+}
+
+export async function respondRoomSeatRequest(
+  roomId: string,
+  requestId: string,
+  decision: 'accept' | 'decline',
+): Promise<{
+  readonly requestId: string;
+  readonly decision: 'accept' | 'decline';
+  readonly updatedMembers: readonly RoomMemberPublic[];
+}> {
+  const envelope = await requestJson(
+    `/rooms/${encodeURIComponent(roomId)}/seat-requests/${encodeURIComponent(requestId)}/respond`,
+    SeatChangeRespondResponseSchema,
+    { method: 'POST', body: { decision } },
+  );
+  return envelope.data;
+}
+
+export async function cancelRoomSeatRequest(roomId: string, requestId: string): Promise<void> {
+  await requestJson(
+    `/rooms/${encodeURIComponent(roomId)}/seat-requests/${encodeURIComponent(requestId)}`,
+    SeatChangeCancelResponseSchema,
+    { method: 'DELETE' },
+  );
 }
 
 export async function fetchCompatibleGames(

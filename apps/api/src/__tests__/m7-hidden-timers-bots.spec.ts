@@ -185,6 +185,11 @@ describe('M7 API Integration — Bot AI, Turn Timers (Anti-AFK), Hidden State Pr
       .send({ roomCode, displayName: 'Đối Thủ Treo Máy' })
       .expect(200);
     expect(p2Join.body.data.membership.role).toBe('player');
+    await request(app.getHttpServer())
+      .post(`/api/v1/rooms/${roomId}/ready`)
+      .set('Cookie', extractSetCookieValue(p2Join.headers))
+      .send({ ready: true })
+      .expect(200);
 
     const snap = await request(app.getHttpServer())
       .get(`/api/v1/rooms/${roomId}/snapshot`)

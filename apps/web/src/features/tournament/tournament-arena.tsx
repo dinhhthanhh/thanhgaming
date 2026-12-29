@@ -1099,7 +1099,17 @@ export const TournamentArena = memo(function TournamentArena({
                     ) : (
                       <Play className="h-4 w-4 fill-current" />
                     )}
-                    Bắt đầu {activeStage.name}!
+                    Bắt đầu ngay (
+                    {
+                      snapshot.members.filter(
+                        (m) =>
+                          m.status === 'active' &&
+                          m.role !== 'spectator' &&
+                          m.role !== 'referee' &&
+                          m.isReady,
+                      ).length
+                    }{' '}
+                    người sẵn sàng)
                   </button>
                 )}
 
@@ -1146,10 +1156,10 @@ export const TournamentArena = memo(function TournamentArena({
           {(activeStage.status === 'ready' || activeStage.status === 'draft') && (
             <div className="py-6 text-center text-sm text-slate-300">
               {isHostAdmin
-                ? 'Khi đối thủ / người chơi đã vào đủ và sẵn sàng, hãy bấm nút "Bắt đầu" màu xanh ở góc phải nhé!'
+                ? 'Bao nhiêu người ngồi ghế bấm "Sẵn sàng" thì từng đó người sẽ vào ván này — người chưa bấm sẽ ngồi xem trực tiếp!'
                 : isSpectator
-                  ? 'Bạn đang ở chế độ Khán giả — bàn chơi trực tiếp sẽ tự động hiện lên ngay khi Chủ phòng bấm bắt đầu!'
-                  : 'Hãy bấm "Báo sẵn sàng!" ở trên và chờ Chủ phòng phát hiệu lệnh bắt đầu nhé!'}
+                  ? 'Bạn đang ở ghế Khán giả — bàn chơi trực tiếp sẽ hiện lên ngay khi Chủ phòng bắt đầu (muốn chơi có thể bấm Xin đổi chỗ ở trên)!'
+                  : 'Hãy bấm "Báo sẵn sàng!" ở trên để được vào ván này — nếu chưa bấm bạn sẽ ngồi xem trực tiếp!'}
             </div>
           )}
 

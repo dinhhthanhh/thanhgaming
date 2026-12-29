@@ -43,8 +43,6 @@ const CATEGORY_ICONS: Readonly<Record<RoomExperienceCategory, typeof Swords>> = 
   score_attack: Trophy,
 };
 
-const BRACKET_PRESETS = [4, 8, 16, 32] as const;
-const GROUP_PRESETS = [4, 8, 16, 32, 64] as const;
 const TURN_TIME_OPTIONS = [15, 25, 35, 60] as const;
 
 function resolveInitialCategory(
@@ -129,9 +127,6 @@ export function CreateRoomWizard() {
 
   // Room & rules configuration
   const [isDuelBracket, setIsDuelBracket] = useState(false);
-  const [bracketMaxPlayers, setBracketMaxPlayers] = useState(8);
-  const [partySeatCount, setPartySeatCount] = useState(4);
-  const [groupMaxPlayers, setGroupMaxPlayers] = useState(16);
   const [turnDurationSeconds, setTurnDurationSeconds] = useState(25);
   const [stageDurationSeconds, setStageDurationSeconds] = useState(180);
   const [scoreMaxAttempts, setScoreMaxAttempts] = useState(3);
@@ -209,9 +204,6 @@ export function CreateRoomWizard() {
             }
             return validExisting.length > 0 ? validExisting : [defaultGame.gameVersionId];
           });
-          if (selectedCategory === 'party_ffa') {
-            setPartySeatCount(defaultGame.maxPlayers);
-          }
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
@@ -264,11 +256,6 @@ export function CreateRoomWizard() {
   const handlePickGame = (game: GameCatalogItem) => {
     if (selectedCategory === 'duel_1v1' || selectedCategory === 'party_ffa') {
       setSelectedGameVersionIds([game.gameVersionId]);
-      if (selectedCategory === 'party_ffa') {
-        setPartySeatCount((prev) =>
-          Math.min(game.maxPlayers, Math.max(game.minPlayers, prev || game.maxPlayers)),
-        );
-      }
       return;
     }
 
@@ -302,32 +289,13 @@ export function CreateRoomWizard() {
 
   const resolvedMaxPlayers = useMemo(() => {
     if (selectedCategory === 'duel_1v1') {
-      return isDuelBracket ? bracketMaxPlayers : 2;
+      return isDuelBracket ? 32 : 2;
     }
     if (selectedCategory === 'party_ffa' && primarySingleGame) {
-      return Math.min(
-        primarySingleGame.maxPlayers,
-        Math.max(primarySingleGame.minPlayers, partySeatCount),
-      );
+      return primarySingleGame.maxPlayers;
     }
-    return groupMaxPlayers;
-  }, [
-    bracketMaxPlayers,
-    groupMaxPlayers,
-    isDuelBracket,
-    partySeatCount,
-    primarySingleGame,
-    selectedCategory,
-  ]);
-
-  const partySeatChoices = useMemo(() => {
-    if (!primarySingleGame) return [2, 3, 4];
-    const list: number[] = [];
-    for (let s = primarySingleGame.minPlayers; s <= primarySingleGame.maxPlayers; s += 1) {
-      list.push(s);
-    }
-    return list;
-  }, [primarySingleGame]);
+    return 100;
+  }, [isDuelBracket, primarySingleGame, selectedCategory]);
 
   const handleCreateSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -350,10 +318,10 @@ export function CreateRoomWizard() {
     const fallbackTitle =
       selectedCategory === 'duel_1v1' && primarySingleGame
         ? isDuelBracket
-          ? `Giải ${primarySingleGame.name} (${resolvedMaxPlayers} người)`
+          ? `Giải ${primarySingleGame.name}`
           : `Bàn ${primarySingleGame.name}`
         : selectedCategory === 'party_ffa' && primarySingleGame
-          ? `Bàn ${primarySingleGame.name} (${resolvedMaxPlayers} ghế)`
+          ? `Bàn ${primarySingleGame.name}`
           : `Phòng ${gamesToSetup[0]!.name}`;
 
     const initialStages: InitialRoomStageInput[] = gamesToSetup.map((g, idx) => ({
@@ -384,7 +352,6 @@ export function CreateRoomWizard() {
       description,
       visibility,
       password,
-      maxPlayers: resolvedMaxPlayers,
       allowGuests: true,
       allowSpectators: selectedPlayMode === 'head_to_head' ? true : allowSpectators,
       isBracket: selectedCategory === 'duel_1v1' ? isDuelBracket : false,
@@ -616,10 +583,10 @@ export function CreateRoomWizard() {
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
                       <span className="rounded-md bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-indigo-300">
                         {selectedCategory === 'duel_1v1'
-                          ? '1 chọi 1 · Hỗ trợ Bàn 2 người & Giải nhánh'
+                          ? '1 chọi 1 · Trần 2 ghế (hoặc nhánh tối đa 32 người)'
                           : selectedCategory === 'party_ffa'
-                            ? `Bàn từ ${game.minPlayers} đến ${game.maxPlayers} ghế`
-                            : 'Thi đấu đồng loạt cá nhân'}
+                            ? `Tối đa ${game.maxPlayers} người chơi · Bấm Sẵn sàng là chơi`
+                            : 'Tối đa 100 người · Bấm Sẵn sàng là thi'}
                       </span>
                     </div>
                   </button>
@@ -716,36 +683,15 @@ export function CreateRoomWizard() {
                             : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700'
                         }`}
                       >
-                        <p className="text-xs font-extrabold">Giải Đấu Chia Nhánh (4–32 người)</p>
+                        <p className="text-xs font-extrabold">
+                          Giải Đấu Chia Nhánh (Trần 32 người)
+                        </p>
                         <p className="mt-1 text-[11px] text-slate-300">
-                          Hệ thống tự chia cặp 1v1 loại trực tiếp từng vòng cho tới trận Chung kết!
+                          Không cần đăng ký trước số người — cứ vào bấm Sẵn sàng là tự chia cặp 1v1
+                          loại trực tiếp!
                         </p>
                       </button>
                     </div>
-
-                    {isDuelBracket && (
-                      <div>
-                        <span className="block text-xs font-medium text-slate-300">
-                          Quy mô nhánh đấu tối đa
-                        </span>
-                        <div className="mt-1.5 flex flex-wrap gap-1.5">
-                          {BRACKET_PRESETS.map((n) => (
-                            <button
-                              key={n}
-                              type="button"
-                              onClick={() => setBracketMaxPlayers(n)}
-                              className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
-                                bracketMaxPlayers === n
-                                  ? 'border-indigo-400 bg-indigo-500 text-white'
-                                  : 'border-slate-700 bg-slate-900 text-slate-300'
-                              }`}
-                            >
-                              {n} người
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
 
                     <div>
                       <span className="block text-xs font-medium text-slate-300">
@@ -773,30 +719,16 @@ export function CreateRoomWizard() {
 
                 {selectedCategory === 'party_ffa' && primarySingleGame && (
                   <div className="grid gap-4 sm:grid-cols-2">
-                    <div>
-                      <span className="block text-xs font-medium text-slate-300">
-                        Số ghế ngồi trên bàn ({primarySingleGame.minPlayers}–
-                        {primarySingleGame.maxPlayers} người)
-                      </span>
-                      <div className="mt-1.5 flex flex-wrap gap-2">
-                        {partySeatChoices.map((seats) => (
-                          <button
-                            key={seats}
-                            type="button"
-                            onClick={() => setPartySeatCount(seats)}
-                            className={`rounded-xl border px-3.5 py-2 text-xs font-extrabold transition ${
-                              resolvedMaxPlayers === seats
-                                ? 'border-emerald-400 bg-emerald-500 text-slate-950'
-                                : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-600'
-                            }`}
-                          >
-                            {seats} ghế
-                          </button>
-                        ))}
-                      </div>
-                      <p className="mt-1.5 text-[11px] text-slate-400">
-                        Đủ tối thiểu {primarySingleGame.minPlayers} người (hoặc thêm Bot AI) là bắt
-                        đầu chơi được ngay!
+                    <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-100">
+                      <p className="font-extrabold">
+                        Giới hạn trần: tối đa {resolvedMaxPlayers} ghế chơi
+                      </p>
+                      <p className="mt-1 text-[11px] leading-relaxed text-emerald-200/90">
+                        Không cần đăng ký trước số người! Bao nhiêu bạn vào sảnh bấm{' '}
+                        <strong>Sẵn sàng</strong> (tối thiểu {primarySingleGame.minPlayers} người)
+                        là từng đó người vào chơi. Đủ trần {resolvedMaxPlayers}/{resolvedMaxPlayers}{' '}
+                        ghế thì người vào sau tự động lên <strong>ghế khán giả</strong> và có thể
+                        xin đổi chỗ.
                       </p>
                     </div>
 
@@ -828,26 +760,12 @@ export function CreateRoomWizard() {
 
                 {(selectedCategory === 'elimination' || selectedCategory === 'score_attack') && (
                   <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                    <div>
-                      <span className="block text-xs font-medium text-slate-300">
-                        Số người chơi tối đa
-                      </span>
-                      <div className="mt-1.5 flex flex-wrap gap-1.5">
-                        {GROUP_PRESETS.map((preset) => (
-                          <button
-                            key={preset}
-                            type="button"
-                            onClick={() => setGroupMaxPlayers(preset)}
-                            className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${
-                              groupMaxPlayers === preset
-                                ? 'border-indigo-400 bg-indigo-500 text-white'
-                                : 'border-slate-700 bg-slate-900 text-slate-300'
-                            }`}
-                          >
-                            {preset}
-                          </button>
-                        ))}
-                      </div>
+                    <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3.5 text-xs text-indigo-100">
+                      <p className="font-extrabold">Giới hạn trần: {resolvedMaxPlayers} người</p>
+                      <p className="mt-1 text-[11px] text-indigo-200/90">
+                        Không cần đăng ký trước — ai vào sảnh bấm <strong>Sẵn sàng</strong> sẽ vào
+                        thi đấu ngay khi Chủ phòng bắt đầu.
+                      </p>
                     </div>
 
                     <div>

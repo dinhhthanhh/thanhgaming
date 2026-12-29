@@ -28,18 +28,21 @@
 | GET | `/me/history` | Account/Guest | Recent 10 match summaries (logged-in accounts only; empty for guests) |
 | POST | `/sessions/register` | Public (rate-limited) | Register confirmed account via Supabase Auth |
 | POST | `/sessions/socket-token` | Guest/account | Issue short-lived WebSocket handshake ticket |
-| POST | `/rooms` | Guest/account | Create room + draft tournament + optional `initialStages` atomically (`isBracket`, `turnDurationSeconds`) |
-| POST | `/rooms/join` | Guest/account | Join room; auto-seats latecomers as spectator in `head_to_head` |
+| POST | `/rooms` | Guest/account | Create room + draft tournament + optional `initialStages` atomically (`maxPlayers` optional ceiling derived from game manifest; `isBracket`, `turnDurationSeconds`) |
+| POST | `/rooms/join` | Guest/account | Join room; auto-seats overflow/latecomers as `spectator` in `head_to_head` (`autoSeatedAsSpectator: true`) |
 | POST | `/rooms/:id/bots` | Host/Co-host | Add an AI Bot seat to an open `head_to_head` room slot |
 | DELETE | `/rooms/:id/bots/:botPlayerId` | Host/Co-host | Remove an AI Bot seat while room is `waiting` |
-| POST | `/rooms/:id/seat` | Room member | Switch between `player` seat and `spectator` bench while `waiting` |
-| POST | `/rooms/:id/rematch` | Host | Reset room table to `waiting` while preserving cumulative `seriesScores` |
+| POST | `/rooms/:id/seat` | Room member | Voluntarily switch between `player` seat and `spectator` bench while `waiting` |
+| POST | `/rooms/:id/seat-requests` | Room member | Create ephemeral consent request (`swap_seat` or `move_to_spectator`, 60s TTL) while `waiting` |
+| POST | `/rooms/:id/seat-requests/:requestId/respond` | Target member | Target player accepts or declines (`decision: 'accept' \| 'decline'`); atomic swap/move only on consent |
+| DELETE | `/rooms/:id/seat-requests/:requestId` | Requester/Owner/Admin | Cancel a pending seat-change request |
+| POST | `/rooms/:id/rematch` | Host | Reset room table to `waiting` (resets non-owner human `isReady` to `false`) while preserving cumulative `seriesScores` |
 | GET | `/stages/:id/matches` | Public room / Member | Scrubbed `publicState` + viewer-only `myPrivateState` + `turnDeadlineAt` |
 | GET | `/stages/:id/leaderboard` | Public room / Member | Live or finalized stage leaderboard |
 | POST | `/rooms/:id/tournament` | Host | Create or return the room's tournament |
 | POST | `/tournaments/:id/stages` | Host | Add compatible stage |
 | POST | `/matches/:id/actions` | Match player | Optional HTTP fallback for an authoritative match action |
-| POST | `/stages/:id/start` | Host | Lock roster and start stage (supports `countdownSeconds` for 3-2-1 sync) |
+| POST | `/stages/:id/start` | Host | Lock roster using **ready seated players only** (`isReady === true`) and start stage (`countdownSeconds` for 3-2-1 sync) |
 | POST | `/stages/:id/finalize` | Host/system | Idempotent stage finalization (also auto-triggered when due or 100% finished) |
 
 ## 4. CreateRoomRequest
@@ -57,7 +60,7 @@
 }
 ```
 
-`playMode` is mandatory. `maxPlayers` may be 1 for solo formats; server validates actual game minimum and tournament start requirements. Password is hashed with Argon2id.
+`playMode` is mandatory. `maxPlayers` is optional; when omitted, the backend derives the game ceiling automatically (`manifest.maxPlayers`, e.g., `4` for Cờ Cá Ngựa, `10` for Vẽ & Đoán Từ, `2` for single-table Caro / `32` for Caro bracket, `100` for solo modes). When provided explicitly, server validates game bounds. Password is hashed with Argon2id.
 
 ## 5. Game catalog response
 

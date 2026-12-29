@@ -403,19 +403,20 @@ export class TournamentsService implements OnModuleDestroy {
 
       const isFirstRemainingStage = stage.id === (stage.tournament.stages[0]?.id ?? stage.id);
       if (isFirstRemainingStage && stageParticipants.length === 0) {
-        const activeMembers = await tx.roomMember.findMany({
+        const allSeatedMembers = await tx.roomMember.findMany({
           where: { roomId, status: 'active', role: { notIn: ['spectator', 'referee'] } },
           orderBy: { joinedAt: 'asc' },
         });
+        const readyMembers = allSeatedMembers.filter((m) => m.isReady);
 
         const minRequired =
           stage.playMode === 'head_to_head' ? Math.max(2, stage.gameVersion.minPlayers) : 1;
-        if (activeMembers.length < minRequired) {
+        if (readyMembers.length < minRequired) {
           throw new DomainException(
             'PLAYER_COUNT_OUT_OF_RANGE',
             stage.playMode === 'head_to_head'
-              ? `Cần ít nhất ${minRequired} người ngồi ghế chơi để bắt đầu ván đấu.`
-              : 'Cần ít nhất 1 người chơi trong phòng để bắt đầu vòng đấu.',
+              ? `Cần ít nhất ${minRequired} người ngồi ghế bấm "Sẵn sàng" để bắt đầu (hiện có ${readyMembers.length}/${allSeatedMembers.length} người sẵn sàng).`
+              : `Cần ít nhất 1 người chơi bấm "Sẵn sàng" để bắt đầu vòng đấu (hiện có ${readyMembers.length}/${allSeatedMembers.length} người sẵn sàng).`,
             HttpStatus.UNPROCESSABLE_ENTITY,
           );
         }
@@ -423,7 +424,7 @@ export class TournamentsService implements OnModuleDestroy {
         if (
           stage.playMode === 'head_to_head' &&
           stage.participantFormat === 'free_for_all' &&
-          activeMembers.length > stage.gameVersion.maxPlayers
+          readyMembers.length > stage.gameVersion.maxPlayers
         ) {
           throw new DomainException(
             'PLAYER_COUNT_OUT_OF_RANGE',
@@ -434,7 +435,7 @@ export class TournamentsService implements OnModuleDestroy {
 
         const createdStageParticipants = [];
         let seedIdx = 1;
-        for (const m of activeMembers) {
+        for (const m of readyMembers) {
           const tp = await tx.tournamentParticipant.upsert({
             where: {
               tournamentId_playerId: {
@@ -584,6 +585,11 @@ export class TournamentsService implements OnModuleDestroy {
     });
 
     const brief = this.toStageBrief(updatedStage);
+    this.realtimeBus.clearAllSeatRequestsForRoom(roomId);
+    this.realtimeBus.emitToRoom(roomId, 'room:seat_requests:updated', {
+      roomId,
+      requests: [],
+    });
     if (safeCountdown > 0) {
       this.realtimeBus.emitToRoom(roomId, 'stage:countdown', {
         stageId: updatedStage.id,
@@ -3214,7 +3220,7 @@ export class TournamentsService implements OnModuleDestroy {
 
     const roomRow = await this.prismaService.db.room.findUnique({
       where: { id: roomId },
-      select: { status: true },
+      select: { status: true, ownerPlayerId: true },
     });
     if (!roomRow || roomRow.status === 'cancelled' || roomRow.status === 'expired') {
       throw new DomainException(
@@ -3285,6 +3291,19 @@ export class TournamentsService implements OnModuleDestroy {
           expiresAt: nextExpires,
         },
       });
+
+      const seatedMembers = await tx.roomMember.findMany({
+        where: { roomId, status: 'active', role: { notIn: ['spectator', 'referee'] } },
+        include: { player: { select: { guestTokenHash: true } } },
+      });
+      for (const m of seatedMembers) {
+        if (m.playerId !== roomRow.ownerPlayerId && !isBotTokenHash(m.player.guestTokenHash)) {
+          await tx.roomMember.update({
+            where: { id: m.id },
+            data: { isReady: false },
+          });
+        }
+      }
     });
 
     this.realtimeBus.emitToRoom(roomId, 'tournament:updated', { roomId });

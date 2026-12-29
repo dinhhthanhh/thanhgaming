@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import type { Prisma, RoomMemberRole } from '@prisma/client';
 import {
@@ -15,6 +15,8 @@ import {
   type RoomSeriesScoreEntry,
   type RoomSnapshot,
   type RoomSummary,
+  type SeatChangeRequestKind,
+  type SeatChangeRequestPublic,
   STAGE_TYPE_BY_PLAY_MODE,
   type StageBrief,
   type TournamentBrief,
@@ -32,6 +34,7 @@ import { RealtimeEventsBus } from '../realtime/realtime-bus.service.js';
 
 const ROOM_TTL_MS = 3 * 60 * 60 * 1000;
 const EPHEMERAL_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
+const SEAT_REQUEST_TTL_MS = 60 * 1000;
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_CODE_LENGTH = 8;
@@ -204,6 +207,10 @@ export class RoomsService {
       readonly advancementRule: AdvancementRule;
     }[] = [];
 
+    let resolvedMaxPlayers = input.maxPlayers ?? 100;
+    const effectiveAllowSpectators =
+      input.playMode === 'head_to_head' ? true : input.allowSpectators;
+
     if (input.initialStages && input.initialStages.length > 0) {
       if (input.playMode === 'head_to_head' && input.initialStages.length > 1) {
         throw new DomainException(
@@ -250,33 +257,46 @@ export class RoomsService {
         }
 
         if (idx === 0) {
+          if (input.maxPlayers === undefined) {
+            if (input.playMode === 'head_to_head') {
+              resolvedMaxPlayers =
+                stInput.participantFormat === 'free_for_all'
+                  ? gv.maxPlayers
+                  : input.isBracket
+                    ? 32
+                    : 2;
+            } else {
+              resolvedMaxPlayers = Math.min(1000, Math.max(1, gv.maxPlayers));
+            }
+          }
+
           if (input.playMode === 'head_to_head') {
             if (stInput.participantFormat === 'free_for_all') {
-              if (input.maxPlayers < gv.minPlayers || input.maxPlayers > gv.maxPlayers) {
+              if (resolvedMaxPlayers < gv.minPlayers || resolvedMaxPlayers > gv.maxPlayers) {
                 throw new DomainException(
                   'PLAYER_COUNT_OUT_OF_RANGE',
-                  `Trò chơi ${gv.game.name} yêu cầu số ghế trên bàn từ ${gv.minPlayers} đến ${gv.maxPlayers} người.`,
+                  `Trò chơi ${gv.game.name} yêu cầu số ghế tối đa từ ${gv.minPlayers} đến ${gv.maxPlayers} người.`,
                   HttpStatus.UNPROCESSABLE_ENTITY,
                 );
               }
             } else if (stInput.participantFormat === 'one_vs_one') {
               if (input.isBracket) {
-                if (input.maxPlayers < 4 || input.maxPlayers > 64) {
+                if (resolvedMaxPlayers < 4 || resolvedMaxPlayers > 64) {
                   throw new DomainException(
                     'PLAYER_COUNT_OUT_OF_RANGE',
                     'Giải đấu nhánh loại trực tiếp 1v1 yêu cầu từ 4 đến 64 người tham gia.',
                     HttpStatus.UNPROCESSABLE_ENTITY,
                   );
                 }
-              } else if (input.maxPlayers !== 2) {
+              } else if (resolvedMaxPlayers !== 2) {
                 throw new DomainException(
                   'PLAYER_COUNT_OUT_OF_RANGE',
-                  `Bàn đấu tay đôi ${gv.game.name} cố định đúng 2 ghế chơi (bật Giải đấu nhánh nếu muốn mở 4–64 người).`,
+                  `Bàn đấu tay đôi ${gv.game.name} cố định trần 2 ghế chơi (bật Giải đấu nhánh nếu muốn mở tối đa 32 người).`,
                   HttpStatus.UNPROCESSABLE_ENTITY,
                 );
               }
             }
-          } else if (input.maxPlayers < 1 || input.maxPlayers > 1000) {
+          } else if (resolvedMaxPlayers < 1 || resolvedMaxPlayers > 1000) {
             throw new DomainException(
               'PLAYER_COUNT_OUT_OF_RANGE',
               'Số người chơi tối đa của phòng giải đấu phải từ 1 đến 1000.',
@@ -386,9 +406,9 @@ export class RoomsService {
               ownerPlayerId: resolvedPlayer.id,
               playMode: input.playMode,
               status: 'waiting',
-              maxPlayers: input.maxPlayers,
+              maxPlayers: resolvedMaxPlayers,
               allowGuests: input.allowGuests,
-              allowSpectators: input.allowSpectators,
+              allowSpectators: effectiveAllowSpectators,
               settings: roomSettings as unknown as Prisma.InputJsonObject,
               expiresAt,
             },
@@ -999,6 +1019,11 @@ export class RoomsService {
       playerId: actor.player.id,
       reason: 'left',
     });
+    const remainingReqs = this.realtimeBus.clearSeatRequestsForPlayer(roomId, actor.player.id);
+    this.realtimeBus.emitToRoom(roomId, 'room:seat_requests:updated', {
+      roomId,
+      requests: remainingReqs,
+    });
 
     return leftMember;
   }
@@ -1096,6 +1121,11 @@ export class RoomsService {
         .catch(() => undefined);
     }
 
+    this.realtimeBus.clearAllSeatRequestsForRoom(room.id);
+    this.realtimeBus.emitToRoom(room.id, 'room:seat_requests:updated', {
+      roomId: room.id,
+      requests: [],
+    });
     this.realtimeBus.emitToRoom(room.id, 'tournament:updated', {
       roomId: room.id,
       status: 'cancelled',
@@ -1217,8 +1247,421 @@ export class RoomsService {
     });
 
     this.realtimeBus.emitToRoom(roomId, 'room:member:updated', switched);
+    const remainingReqs = this.realtimeBus.clearSeatRequestsForPlayer(roomId, actor.player.id);
+    this.realtimeBus.emitToRoom(roomId, 'room:seat_requests:updated', {
+      roomId,
+      requests: remainingReqs,
+    });
     this.realtimeBus.emitToRoom(roomId, 'tournament:updated', { roomId });
     return switched;
+  }
+
+  async createSeatChangeRequest(
+    roomId: string,
+    actor: AuthenticatedActor,
+    input: { readonly targetPlayerId: string; readonly kind: SeatChangeRequestKind },
+  ): Promise<SeatChangeRequestPublic> {
+    assertValidUuid(roomId, 'ROOM_NOT_FOUND');
+    assertValidUuid(input.targetPlayerId, 'MEMBER_NOT_FOUND');
+
+    this.rateLimiter.consumeOrThrow(
+      `room:seat-req:${actor.player.id}`,
+      6,
+      30_000,
+      'Bạn gửi yêu cầu đổi ghế hơi nhanh, vui lòng đợi ít giây.',
+    );
+
+    if (actor.player.id === input.targetPlayerId) {
+      throw new DomainException(
+        'VALIDATION_ERROR',
+        'Bạn không thể tự gửi yêu cầu đổi ghế cho chính mình.',
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
+    }
+
+    const [room, requester, target] = await Promise.all([
+      this.prismaService.db.room.findUnique({
+        where: { id: roomId },
+        select: { id: true, status: true, allowSpectators: true },
+      }),
+      this.prismaService.db.roomMember.findUnique({
+        where: { roomId_playerId: { roomId, playerId: actor.player.id } },
+        include: {
+          player: { select: { id: true, displayName: true, guestTokenHash: true } },
+        },
+      }),
+      this.prismaService.db.roomMember.findUnique({
+        where: { roomId_playerId: { roomId, playerId: input.targetPlayerId } },
+        include: {
+          player: { select: { id: true, displayName: true, guestTokenHash: true } },
+        },
+      }),
+    ]);
+
+    if (!room) {
+      throw new DomainException('ROOM_NOT_FOUND', 'Không tìm thấy phòng.', HttpStatus.NOT_FOUND);
+    }
+    if (room.status !== 'waiting') {
+      throw new DomainException(
+        'STAGE_INVALID_STATE',
+        'Ván đấu đang diễn ra — hãy đợi hết ván mới xin đổi ghế nhé!',
+        HttpStatus.CONFLICT,
+      );
+    }
+    if (!room.allowSpectators) {
+      throw new DomainException(
+        'ROLE_FORBIDDEN',
+        'Phòng này không bật chế độ ghế khán giả.',
+        HttpStatus.FORBIDDEN,
+      );
+    }
+    if (!requester || requester.status !== 'active') {
+      throw new DomainException(
+        'ROLE_FORBIDDEN',
+        'Bạn cần ở trong phòng để gửi yêu cầu đổi ghế.',
+        HttpStatus.FORBIDDEN,
+      );
+    }
+    if (!target || target.status !== 'active') {
+      throw new DomainException(
+        'MEMBER_NOT_FOUND',
+        'Không tìm thấy thành viên này trong sảnh chờ.',
+        HttpStatus.NOT_FOUND,
+      );
+    }
+    if (isBotTokenHash(target.player.guestTokenHash)) {
+      throw new DomainException(
+        'VALIDATION_ERROR',
+        'Không cần xin phép Bot AI — Chủ phòng có thể bấm "Cho Bot nghỉ" trực tiếp!',
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
+    }
+
+    const reqIsSeated = requester.role !== 'spectator' && requester.role !== 'referee';
+    const targetIsSeated = target.role !== 'spectator' && target.role !== 'referee';
+
+    if (input.kind === 'move_to_spectator') {
+      if (!targetIsSeated) {
+        throw new DomainException(
+          'VALIDATION_ERROR',
+          'Thành viên này đang ở ghế khán giả rồi.',
+          HttpStatus.UNPROCESSABLE_ENTITY,
+        );
+      }
+    } else {
+      if (requester.role === 'referee' || target.role === 'referee') {
+        throw new DomainException(
+          'VALIDATION_ERROR',
+          'Không thể đổi chỗ trực tiếp với Trọng tài.',
+          HttpStatus.UNPROCESSABLE_ENTITY,
+        );
+      }
+      if (reqIsSeated === targetIsSeated) {
+        throw new DomainException(
+          'VALIDATION_ERROR',
+          'Chỉ đổi chỗ giữa 1 người đang ngồi ghế chơi và 1 người trên ghế khán giả.',
+          HttpStatus.UNPROCESSABLE_ENTITY,
+        );
+      }
+    }
+
+    const existing = this.realtimeBus.getPendingSeatRequests(roomId);
+    const duplicate = existing.find(
+      (r) => r.requesterPlayerId === actor.player.id && r.targetPlayerId === input.targetPlayerId,
+    );
+    if (duplicate) {
+      throw new DomainException(
+        'STAGE_INVALID_STATE',
+        'Bạn đã gửi yêu cầu cho người này rồi, đang chờ họ đồng ý.',
+        HttpStatus.CONFLICT,
+      );
+    }
+
+    const outgoingCount = existing.filter((r) => r.requesterPlayerId === actor.player.id).length;
+    if (outgoingCount >= 3) {
+      throw new DomainException(
+        'RATE_LIMITED',
+        'Bạn đang có quá nhiều yêu cầu chờ trả lời (tối đa 3 cùng lúc).',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const now = Date.now();
+    const requestObj: SeatChangeRequestPublic = {
+      id: randomUUID(),
+      roomId,
+      kind: input.kind,
+      requesterPlayerId: requester.player.id,
+      requesterDisplayName: requester.player.displayName,
+      requesterRole: requester.role,
+      targetPlayerId: target.player.id,
+      targetDisplayName: target.player.displayName,
+      targetRole: target.role,
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + SEAT_REQUEST_TTL_MS).toISOString(),
+    };
+
+    const nextList = this.realtimeBus.addPendingSeatRequest(requestObj);
+    this.realtimeBus.emitToRoom(roomId, 'room:seat_requests:updated', {
+      roomId,
+      requests: nextList,
+    });
+    return requestObj;
+  }
+
+  async respondSeatChangeRequest(
+    roomId: string,
+    requestId: string,
+    actor: AuthenticatedActor,
+    decision: 'accept' | 'decline',
+  ): Promise<{
+    readonly requestId: string;
+    readonly decision: 'accept' | 'decline';
+    readonly updatedMembers: RoomMemberPublic[];
+  }> {
+    assertValidUuid(roomId, 'ROOM_NOT_FOUND');
+    assertValidUuid(requestId, 'MEMBER_NOT_FOUND');
+
+    const pending = this.realtimeBus.getPendingSeatRequests(roomId).find((r) => r.id === requestId);
+    if (!pending) {
+      throw new DomainException(
+        'NOT_FOUND',
+        'Yêu cầu đổi ghế đã hết hạn hoặc không còn tồn tại.',
+        HttpStatus.NOT_FOUND,
+      );
+    }
+
+    if (pending.targetPlayerId !== actor.player.id) {
+      throw new DomainException(
+        'ROLE_FORBIDDEN',
+        'Chỉ người nhận được yêu cầu mới có quyền đồng ý hoặc từ chối.',
+        HttpStatus.FORBIDDEN,
+      );
+    }
+
+    if (decision === 'decline') {
+      const { remaining } = this.realtimeBus.removePendingSeatRequest(roomId, requestId);
+      this.realtimeBus.emitToRoom(roomId, 'room:seat_requests:updated', {
+        roomId,
+        requests: remaining,
+      });
+      return { requestId, decision: 'decline', updatedMembers: [] };
+    }
+
+    const updatedMembers = await this.prismaService.db.$transaction(async (tx) => {
+      const lockedRows = await tx.$queryRaw<LockedRoomRow[]>`
+        SELECT id, room_code, name, description, visibility, password_hash,
+               owner_player_id, play_mode, status, max_players,
+               allow_guests, allow_spectators, created_at
+        FROM rooms
+        WHERE id = ${roomId}::uuid
+        FOR UPDATE
+      `;
+      const lockedRoom = lockedRows[0];
+      if (!lockedRoom) {
+        throw new DomainException('ROOM_NOT_FOUND', 'Không tìm thấy phòng.', HttpStatus.NOT_FOUND);
+      }
+      if (lockedRoom.status !== 'waiting') {
+        throw new DomainException(
+          'STAGE_INVALID_STATE',
+          'Ván đấu đã bắt đầu nên không thể đổi ghế lúc này.',
+          HttpStatus.CONFLICT,
+        );
+      }
+
+      const [requesterMember, targetMember] = await Promise.all([
+        tx.roomMember.findUnique({
+          where: { roomId_playerId: { roomId, playerId: pending.requesterPlayerId } },
+          include: {
+            player: {
+              select: {
+                id: true,
+                displayName: true,
+                avatarUrl: true,
+                authUserId: true,
+                guestTokenHash: true,
+              },
+            },
+          },
+        }),
+        tx.roomMember.findUnique({
+          where: { roomId_playerId: { roomId, playerId: pending.targetPlayerId } },
+          include: {
+            player: {
+              select: {
+                id: true,
+                displayName: true,
+                avatarUrl: true,
+                authUserId: true,
+                guestTokenHash: true,
+              },
+            },
+          },
+        }),
+      ]);
+
+      if (!requesterMember || requesterMember.status !== 'active') {
+        throw new DomainException(
+          'MEMBER_NOT_FOUND',
+          'Người gửi yêu cầu đã rời khỏi phòng.',
+          HttpStatus.NOT_FOUND,
+        );
+      }
+      if (!targetMember || targetMember.status !== 'active') {
+        throw new DomainException(
+          'MEMBER_NOT_FOUND',
+          'Bạn hiện không ở trong phòng này.',
+          HttpStatus.NOT_FOUND,
+        );
+      }
+
+      const toPublic = (
+        row: {
+          id: string;
+          role: RoomMemberRole;
+          status: RoomMemberPublic['status'];
+          isReady: boolean;
+          joinedAt: Date;
+        },
+        player: {
+          id: string;
+          displayName: string;
+          avatarUrl: string | null;
+          authUserId: string | null;
+          guestTokenHash: string | null;
+        },
+      ): RoomMemberPublic => {
+        const isBot = isBotTokenHash(player.guestTokenHash);
+        return {
+          memberId: row.id,
+          playerId: player.id,
+          displayName: player.displayName,
+          avatarUrl: player.avatarUrl,
+          isGuest: player.authUserId === null && !isBot,
+          isBot,
+          role: row.role,
+          status: row.status,
+          isReady: row.isReady,
+          joinedAt: row.joinedAt.toISOString(),
+        };
+      };
+
+      const targetIsSeated = targetMember.role !== 'spectator' && targetMember.role !== 'referee';
+
+      if (pending.kind === 'move_to_spectator') {
+        if (!targetIsSeated) {
+          throw new DomainException(
+            'STAGE_INVALID_STATE',
+            'Bạn đã ở ghế khán giả rồi.',
+            HttpStatus.CONFLICT,
+          );
+        }
+        const updTarget = await tx.roomMember.update({
+          where: { id: targetMember.id },
+          data: { role: 'spectator', isReady: false },
+        });
+        return [toPublic(updTarget, targetMember.player)];
+      }
+
+      const reqIsSeated =
+        requesterMember.role !== 'spectator' && requesterMember.role !== 'referee';
+      if (
+        requesterMember.role === 'referee' ||
+        targetMember.role === 'referee' ||
+        reqIsSeated === targetIsSeated
+      ) {
+        throw new DomainException(
+          'STAGE_INVALID_STATE',
+          'Vị trí ghế đã thay đổi, không thể hoán đổi theo yêu cầu cũ.',
+          HttpStatus.CONFLICT,
+        );
+      }
+
+      const nextReqRole: RoomMemberRole = reqIsSeated
+        ? 'spectator'
+        : requesterMember.playerId === lockedRoom.owner_player_id
+          ? 'owner'
+          : 'player';
+      const nextTargetRole: RoomMemberRole = targetIsSeated
+        ? 'spectator'
+        : targetMember.playerId === lockedRoom.owner_player_id
+          ? 'owner'
+          : 'player';
+
+      const updReq = await tx.roomMember.update({
+        where: { id: requesterMember.id },
+        data: {
+          role: nextReqRole,
+          isReady: nextReqRole === 'owner',
+        },
+      });
+      const updTarget = await tx.roomMember.update({
+        where: { id: targetMember.id },
+        data: {
+          role: nextTargetRole,
+          isReady: nextTargetRole === 'owner',
+        },
+      });
+      return [toPublic(updReq, requesterMember.player), toPublic(updTarget, targetMember.player)];
+    });
+
+    this.realtimeBus.clearSeatRequestsForPlayer(roomId, pending.targetPlayerId);
+    const remaining =
+      pending.kind === 'swap_seat'
+        ? this.realtimeBus.clearSeatRequestsForPlayer(roomId, pending.requesterPlayerId)
+        : this.realtimeBus.getPendingSeatRequests(roomId);
+
+    for (const member of updatedMembers) {
+      this.realtimeBus.emitToRoom(roomId, 'room:member:updated', member);
+    }
+    this.realtimeBus.emitToRoom(roomId, 'room:seat_requests:updated', {
+      roomId,
+      requests: remaining,
+    });
+    this.realtimeBus.emitToRoom(roomId, 'tournament:updated', { roomId });
+
+    return { requestId, decision: 'accept', updatedMembers };
+  }
+
+  async cancelSeatChangeRequest(
+    roomId: string,
+    requestId: string,
+    actor: AuthenticatedActor,
+  ): Promise<{ readonly cancelled: true; readonly requestId: string }> {
+    assertValidUuid(roomId, 'ROOM_NOT_FOUND');
+    assertValidUuid(requestId, 'MEMBER_NOT_FOUND');
+
+    const pending = this.realtimeBus.getPendingSeatRequests(roomId).find((r) => r.id === requestId);
+    if (!pending) {
+      throw new DomainException(
+        'NOT_FOUND',
+        'Yêu cầu đổi ghế không còn tồn tại.',
+        HttpStatus.NOT_FOUND,
+      );
+    }
+
+    const room = await this.prismaService.db.room.findUnique({
+      where: { id: roomId },
+      select: { ownerPlayerId: true },
+    });
+    const canCancel =
+      pending.requesterPlayerId === actor.player.id ||
+      room?.ownerPlayerId === actor.player.id ||
+      isPlatformAdmin(actor);
+    if (!canCancel) {
+      throw new DomainException(
+        'ROLE_FORBIDDEN',
+        'Bạn không có quyền hủy yêu cầu này.',
+        HttpStatus.FORBIDDEN,
+      );
+    }
+
+    const { remaining } = this.realtimeBus.removePendingSeatRequest(roomId, requestId);
+    this.realtimeBus.emitToRoom(roomId, 'room:seat_requests:updated', {
+      roomId,
+      requests: remaining,
+    });
+    return { cancelled: true, requestId };
   }
 
   async addBotMember(
@@ -1542,6 +1985,11 @@ export class RoomsService {
       roomId,
       playerId: targetPlayerId,
       reason: action === 'ban' ? 'banned' : 'kicked',
+    });
+    const remainingReqs = this.realtimeBus.clearSeatRequestsForPlayer(roomId, targetPlayerId);
+    this.realtimeBus.emitToRoom(roomId, 'room:seat_requests:updated', {
+      roomId,
+      requests: remainingReqs,
     });
     return moderated;
   }
@@ -1950,6 +2398,9 @@ export class RoomsService {
       room: roomSummary,
       members,
       onlinePlayerIds: redactForJoinGate ? [] : this.realtimeBus.getOnlinePlayerIds(resolvedRoomId),
+      pendingSeatRequests: redactForJoinGate
+        ? []
+        : this.realtimeBus.getPendingSeatRequests(resolvedRoomId),
       tournament: redactForJoinGate ? null : tournamentBrief,
       currentStage: redactForJoinGate ? null : currentStage,
       serverNow: new Date().toISOString(),

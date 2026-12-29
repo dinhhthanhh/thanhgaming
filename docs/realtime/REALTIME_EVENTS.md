@@ -53,10 +53,11 @@ Không chấp nhận tên action bất kỳ hoặc SQL-like payload.
 
 | Event | Payload lõi | Ý nghĩa |
 |---|---|---|
-| `room:snapshot` | room, members, tournament summary, current stage, serverNow | Snapshot authoritative sau subscribe/reconnect |
+| `room:snapshot` | room, members, pendingSeatRequests, tournament summary, current stage, serverNow | Snapshot authoritative sau subscribe/reconnect |
 | `room:member:joined` | public member profile + role/status | Thành viên mới |
 | `room:member:updated` | public member state | Ready/role/status thay đổi |
 | `room:member:left` | playerId, reason | Thành viên rời phòng |
+| `room:seat_requests:updated` | `{ roomId, requests }` | Ephemeral consent seat-swap / move-to-spectator pending requests updated |
 | `room:presence` | playerId, onlineStatus, lastSeenAt | Presence update; có thể batch |
 | `tournament:updated` | tournament summary + status | Trạng thái giải đấu |
 | `stage:countdown` | stageId, scheduledStartAt, serverNow | Đếm ngược theo server time |

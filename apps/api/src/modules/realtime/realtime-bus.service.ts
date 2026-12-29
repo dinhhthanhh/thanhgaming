@@ -1,9 +1,10 @@
 import { Global, Injectable, Module } from '@nestjs/common';
-import type { DrawCanvasCommand } from '@thanhgaming/contracts';
+import type { DrawCanvasCommand, SeatChangeRequestPublic } from '@thanhgaming/contracts';
 import type { Server } from 'socket.io';
 
 const MAX_CANVAS_MATCHES = 100;
 const MAX_CANVAS_COMMANDS_PER_TURN = 250;
+const MAX_SEAT_REQUESTS_PER_ROOM = 30;
 
 export function toRoomChannel(roomId: string): string {
   return `room:${roomId}`;
@@ -25,6 +26,8 @@ export class RealtimeEventsBus {
     string,
     { turnIndex: number; commands: DrawCanvasCommand[] }
   >();
+  // Ephemeral RAM-only consent seat-change requests: roomId -> SeatChangeRequestPublic[]
+  private readonly seatRequestsByRoom = new Map<string, SeatChangeRequestPublic[]>();
 
   bindServer(server: Server): void {
     this.server = server;
@@ -171,6 +174,77 @@ export class RealtimeEventsBus {
 
   clearDrawCanvas(matchId: string): void {
     this.drawCanvasByMatch.delete(matchId);
+  }
+
+  private pruneExpiredSeatRequests(roomId: string): SeatChangeRequestPublic[] {
+    const existing = this.seatRequestsByRoom.get(roomId);
+    if (!existing || existing.length === 0) {
+      return [];
+    }
+    const nowMs = Date.now();
+    const alive = existing.filter((req) => Date.parse(req.expiresAt) > nowMs);
+    if (alive.length === 0) {
+      this.seatRequestsByRoom.delete(roomId);
+    } else if (alive.length !== existing.length) {
+      this.seatRequestsByRoom.set(roomId, alive);
+    }
+    return alive;
+  }
+
+  getPendingSeatRequests(roomId: string): SeatChangeRequestPublic[] {
+    return [...this.pruneExpiredSeatRequests(roomId)];
+  }
+
+  addPendingSeatRequest(req: SeatChangeRequestPublic): SeatChangeRequestPublic[] {
+    const alive = this.pruneExpiredSeatRequests(req.roomId);
+    const next = [...alive, req];
+    const trimmed =
+      next.length > MAX_SEAT_REQUESTS_PER_ROOM
+        ? next.slice(next.length - MAX_SEAT_REQUESTS_PER_ROOM)
+        : next;
+    this.seatRequestsByRoom.set(req.roomId, trimmed);
+    return [...trimmed];
+  }
+
+  removePendingSeatRequest(
+    roomId: string,
+    requestId: string,
+  ): {
+    readonly removed: SeatChangeRequestPublic | null;
+    readonly remaining: SeatChangeRequestPublic[];
+  } {
+    const alive = this.pruneExpiredSeatRequests(roomId);
+    const removed = alive.find((r) => r.id === requestId) ?? null;
+    if (!removed) {
+      return { removed: null, remaining: [...alive] };
+    }
+    const remaining = alive.filter((r) => r.id !== requestId);
+    if (remaining.length === 0) {
+      this.seatRequestsByRoom.delete(roomId);
+    } else {
+      this.seatRequestsByRoom.set(roomId, remaining);
+    }
+    return { removed, remaining: [...remaining] };
+  }
+
+  clearSeatRequestsForPlayer(roomId: string, playerId: string): SeatChangeRequestPublic[] {
+    const alive = this.pruneExpiredSeatRequests(roomId);
+    if (alive.length === 0) {
+      return [];
+    }
+    const remaining = alive.filter(
+      (r) => r.requesterPlayerId !== playerId && r.targetPlayerId !== playerId,
+    );
+    if (remaining.length === 0) {
+      this.seatRequestsByRoom.delete(roomId);
+    } else {
+      this.seatRequestsByRoom.set(roomId, remaining);
+    }
+    return [...remaining];
+  }
+
+  clearAllSeatRequestsForRoom(roomId: string): void {
+    this.seatRequestsByRoom.delete(roomId);
   }
 }
 

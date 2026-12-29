@@ -6,11 +6,15 @@ import type {
   RoomMemberLeftEvent,
   RoomMemberPublic,
   RoomPresenceEvent,
+  RoomSeatRequestsUpdatedEvent,
   RoomSnapshot,
+  SeatChangeRequestKind,
+  SeatChangeRequestPublic,
   SocketAck,
 } from '@thanhgaming/contracts';
 import {
   AlertCircle,
+  ArrowLeftRight,
   Ban,
   Bot,
   Check,
@@ -31,9 +35,10 @@ import {
   Users,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Socket } from 'socket.io-client';
 import { QuickReactionsBar } from '@/features/rooms/quick-reactions-bar';
@@ -42,13 +47,16 @@ import {
   ApiClientError,
   addRoomBot,
   banRoomMember,
+  cancelRoomSeatRequest,
   closeRoom,
+  createRoomSeatRequest,
   fetchMe,
   fetchRoomSnapshot,
   joinRoom,
   kickRoomMember,
   leaveRoom,
   removeRoomBot,
+  respondRoomSeatRequest,
   setRoomReadyHttp,
   switchRoomSeat,
   updateRoomMemberRole,
@@ -125,6 +133,8 @@ async function queryLobbyBundle(
 
 export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const autoSpectatorParam = searchParams.get('autoSpectator') === '1';
 
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
   const [viewer, setViewer] = useState<PlayerIdentity | null>(null);
@@ -161,11 +171,21 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
   const [isQuickJoining, setIsQuickJoining] = useState<'play' | 'watch' | null>(null);
   const [isSwitchingSeat, setIsSwitchingSeat] = useState(false);
   const [isAddingBot, setIsAddingBot] = useState(false);
+  const [busySeatReqId, setBusySeatReqId] = useState<string | null>(null);
+  const [busyTargetPlayerId, setBusyTargetPlayerId] = useState<string | null>(null);
 
   const [feedback, setFeedback] = useState<{
     readonly kind: 'success' | 'error';
     readonly message: string;
-  } | null>(null);
+  } | null>(() =>
+    autoSpectatorParam
+      ? {
+          kind: 'success',
+          message:
+            'Bàn đã đủ ghế chơi (hoặc đang đấu dở) — bạn đã tự động lên ghế Khán giả! Bạn có thể bấm Xin đổi chỗ với người đang ngồi ghế.',
+        }
+      : null,
+  );
 
   const syncFromServer = useCallback(
     async (signal?: AbortSignal) => {
@@ -342,6 +362,11 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
           ? { ...prev, onlinePlayerIds: prev.onlinePlayerIds.filter((id) => id !== evt.playerId) }
           : prev;
       });
+    });
+
+    socket.on('room:seat_requests:updated', (evt: RoomSeatRequestsUpdatedEvent) => {
+      if (evt.roomId !== roomId) return;
+      setSnapshot((prev) => (prev ? { ...prev, pendingSeatRequests: evt.requests } : prev));
     });
 
     socket.on('tournament:updated', () => {
@@ -606,9 +631,116 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     }
   };
 
+  const handleSendSeatRequest = async (target: RoomMemberPublic, kind: SeatChangeRequestKind) => {
+    setFeedback(null);
+    setBusyTargetPlayerId(target.playerId);
+    try {
+      const created = await createRoomSeatRequest(roomId, target.playerId, kind);
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              pendingSeatRequests: [
+                ...(prev.pendingSeatRequests ?? []).filter((r) => r.id !== created.id),
+                created,
+              ],
+            }
+          : prev,
+      );
+      setFeedback({
+        kind: 'success',
+        message:
+          kind === 'swap_seat'
+            ? `Đã gửi yêu cầu đổi chỗ tới ${target.displayName} — đang chờ đồng ý!`
+            : `Đã gửi yêu cầu lên ghế khán giả tới ${target.displayName} — đang chờ đồng ý!`,
+      });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        message: err instanceof ApiClientError ? err.message : 'Chưa gửi được yêu cầu đổi ghế.',
+      });
+    } finally {
+      setBusyTargetPlayerId(null);
+    }
+  };
+
+  const handleRespondSeatRequest = async (
+    req: SeatChangeRequestPublic,
+    decision: 'accept' | 'decline',
+  ) => {
+    setFeedback(null);
+    setBusySeatReqId(req.id);
+    try {
+      const res = await respondRoomSeatRequest(roomId, req.id, decision);
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        let next: RoomSnapshot | null = {
+          ...prev,
+          pendingSeatRequests: (prev.pendingSeatRequests ?? []).filter((r) => r.id !== req.id),
+        };
+        for (const m of res.updatedMembers) {
+          next = applyMemberUpdateToSnapshot(next, m, viewerId);
+        }
+        return next;
+      });
+      setFeedback({
+        kind: 'success',
+        message:
+          decision === 'accept'
+            ? req.kind === 'swap_seat'
+              ? `Đã đồng ý đổi chỗ với ${req.requesterDisplayName}!`
+              : `Bạn đã đồng ý lên ghế khán giả theo yêu cầu của ${req.requesterDisplayName}.`
+            : `Đã từ chối yêu cầu của ${req.requesterDisplayName}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        message: err instanceof ApiClientError ? err.message : 'Chưa phản hồi được yêu cầu.',
+      });
+    } finally {
+      setBusySeatReqId(null);
+    }
+  };
+
+  const handleCancelSeatRequest = async (req: SeatChangeRequestPublic) => {
+    setFeedback(null);
+    setBusySeatReqId(req.id);
+    try {
+      await cancelRoomSeatRequest(roomId, req.id);
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              pendingSeatRequests: (prev.pendingSeatRequests ?? []).filter((r) => r.id !== req.id),
+            }
+          : prev,
+      );
+      setFeedback({ kind: 'success', message: 'Đã hủy yêu cầu đổi ghế.' });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        message: err instanceof ApiClientError ? err.message : 'Chưa hủy được yêu cầu.',
+      });
+    } finally {
+      setBusySeatReqId(null);
+    }
+  };
+
   const onlineSet = useMemo(
     () => new Set(snapshot?.onlinePlayerIds ?? []),
     [snapshot?.onlinePlayerIds],
+  );
+  const pendingSeatRequests = useMemo(
+    () => snapshot?.pendingSeatRequests ?? [],
+    [snapshot?.pendingSeatRequests],
+  );
+  const incomingSeatRequests = useMemo(
+    () => (viewerId ? pendingSeatRequests.filter((r) => r.targetPlayerId === viewerId) : []),
+    [pendingSeatRequests, viewerId],
+  );
+  const outgoingSeatRequests = useMemo(
+    () => (viewerId ? pendingSeatRequests.filter((r) => r.requesterPlayerId === viewerId) : []),
+    [pendingSeatRequests, viewerId],
   );
 
   if (isLoading) {
@@ -660,8 +792,13 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
 
   const selfMember = viewer ? (members.find((m) => m.playerId === viewer.id) ?? null) : null;
   const canToggleReady =
-    selfMember !== null && selfMember.role !== 'spectator' && !isOwner && room.status === 'waiting';
-  const readyCount = members.filter((m) => m.role !== 'spectator' && m.isReady).length;
+    selfMember !== null &&
+    selfMember.role !== 'spectator' &&
+    selfMember.role !== 'referee' &&
+    room.status === 'waiting';
+  const readyCount = members.filter(
+    (m) => m.role !== 'spectator' && m.role !== 'referee' && m.isReady,
+  ).length;
   const spectatorCount = members.filter((m) => m.role === 'spectator').length;
   const openSeats = Math.max(0, room.maxPlayers - room.activePlayers);
   const canJoinAsPlayer = room.status === 'waiting' && openSeats > 0;
@@ -840,11 +977,9 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
           <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
             <span className="inline-flex items-center gap-1.5 font-bold text-white">
               <Users className="h-4 w-4 text-indigo-400" />
-              Người thi đấu: {room.activePlayers} / {room.maxPlayers}
+              Ghế chơi: {room.activePlayers} / {room.maxPlayers} (Giới hạn trần)
             </span>
-            <span>
-              Sẵn sàng: {readyCount} / {room.activePlayers}
-            </span>
+            <span className="font-semibold text-emerald-300">Sẵn sàng: {readyCount} người</span>
             {room.allowSpectators && (
               <span className="inline-flex items-center gap-1 text-indigo-200">
                 <Eye className="h-3.5 w-3.5 text-indigo-400" />
@@ -894,7 +1029,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                   ) : (
                     <Gamepad2 className="h-3.5 w-3.5" />
                   )}
-                  Ngồi vào ghế chơi (còn {openSeats} chỗ!)
+                  Xuống ghế chơi (còn {openSeats} chỗ!)
                 </button>
               )}
 
@@ -913,7 +1048,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                   ) : (
                     <Eye className="h-3.5 w-3.5" />
                   )}
-                  Nhường ghế (Ra ngồi xem)
+                  Lên ghế khán giả
                 </button>
               )}
 
@@ -1016,6 +1151,84 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
           </div>
         )}
       </section>
+
+      {/* Yêu cầu đổi ghế / lên khán giả đang chờ BẠN đồng ý */}
+      {room.status === 'waiting' && incomingSeatRequests.length > 0 && (
+        <section className="space-y-2.5 rounded-2xl border border-amber-400/50 bg-amber-500/10 p-4">
+          <p className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-amber-200">
+            <ArrowLeftRight className="h-4 w-4 text-amber-300" />
+            Có yêu cầu đổi ghế chờ bạn đồng ý ({incomingSeatRequests.length})
+          </p>
+          <div className="space-y-2">
+            {incomingSeatRequests.map((req) => {
+              const busy = busySeatReqId === req.id;
+              return (
+                <div
+                  key={req.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-slate-950/70 px-3.5 py-2.5 text-xs"
+                >
+                  <span className="text-slate-100">
+                    <strong className="text-amber-300">{req.requesterDisplayName}</strong>{' '}
+                    {req.kind === 'swap_seat'
+                      ? 'muốn đổi chỗ ghế chơi ↔ ghế khán giả với bạn!'
+                      : 'nhờ bạn nhường ghế và lên ghế khán giả nhé!'}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleRespondSeatRequest(req, 'accept')}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-3 py-1.5 font-extrabold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                    >
+                      {busy ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Check className="h-3.5 w-3.5" />
+                      )}
+                      Đồng ý
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleRespondSeatRequest(req, 'decline')}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-semibold text-slate-200 transition hover:bg-slate-700 disabled:opacity-50"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      Từ chối
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Yêu cầu đổi ghế BẠN đã gửi đi */}
+      {room.status === 'waiting' && outgoingSeatRequests.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-800 bg-slate-900/70 px-4 py-2.5 text-xs text-slate-300">
+          <span className="font-semibold text-slate-400">Đang chờ đồng ý:</span>
+          {outgoingSeatRequests.map((req) => (
+            <span
+              key={req.id}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/35 bg-indigo-500/15 px-2.5 py-1 text-indigo-100"
+            >
+              <span>
+                {req.kind === 'swap_seat' ? 'Đổi chỗ' : 'Mời lên khán giả'} →{' '}
+                <strong>{req.targetDisplayName}</strong>
+              </span>
+              <button
+                type="button"
+                disabled={busySeatReqId === req.id}
+                onClick={() => void handleCancelSeatRequest(req)}
+                className="rounded px-1 text-[11px] font-bold text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+              >
+                Hủy
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
 
       {/* Thông báo thân thiện khi đang ngồi xem chờ ván tiếp theo */}
       {selfMember?.role === 'spectator' && room.playMode === 'head_to_head' && (
@@ -1193,6 +1406,28 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
               const canRemoveBot =
                 member.isBot && room.status === 'waiting' && (isOwner || viewerRole === 'co_host');
 
+              const selfIsSeated =
+                selfMember !== null &&
+                selfMember.role !== 'spectator' &&
+                selfMember.role !== 'referee';
+              const selfIsReferee = selfMember?.role === 'referee';
+              const targetIsSeated = member.role !== 'spectator' && member.role !== 'referee';
+              const targetIsReferee = member.role === 'referee';
+              const canRequestSeat =
+                room.status === 'waiting' &&
+                room.allowSpectators &&
+                selfMember !== null &&
+                !isSelf &&
+                !member.isBot &&
+                !targetIsReferee;
+              const hasPendingToTarget = outgoingSeatRequests.some(
+                (r) => r.targetPlayerId === member.playerId,
+              );
+              const showSwapBtn =
+                canRequestSeat && !selfIsReferee && selfIsSeated !== targetIsSeated;
+              const showMoveToSpecBtn = canRequestSeat && targetIsSeated;
+              const isSeatTargetBusy = busyTargetPlayerId === member.playerId;
+
               return (
                 <div
                   key={member.memberId}
@@ -1254,8 +1489,44 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                     </div>
                   </div>
 
-                  {(canEditRole || canKickTarget || canBanTarget || canRemoveBot) && (
+                  {(canEditRole ||
+                    canKickTarget ||
+                    canBanTarget ||
+                    canRemoveBot ||
+                    canRequestSeat) && (
                     <div className="flex flex-wrap items-center gap-2">
+                      {hasPendingToTarget ? (
+                        <span className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-200">
+                          Đang chờ đồng ý...
+                        </span>
+                      ) : (
+                        <>
+                          {showSwapBtn && (
+                            <button
+                              type="button"
+                              disabled={isSeatTargetBusy}
+                              onClick={() => void handleSendSeatRequest(member, 'swap_seat')}
+                              className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
+                            >
+                              <ArrowLeftRight className="h-3.5 w-3.5" />
+                              {selfIsSeated ? 'Mời đổi chỗ' : 'Xin đổi chỗ'}
+                            </button>
+                          )}
+                          {showMoveToSpecBtn && (
+                            <button
+                              type="button"
+                              disabled={isSeatTargetBusy}
+                              onClick={() =>
+                                void handleSendSeatRequest(member, 'move_to_spectator')
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1.5 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25 disabled:opacity-50"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              {selfIsSeated ? 'Mời lên khán giả' : 'Yêu cầu lên khán giả'}
+                            </button>
+                          )}
+                        </>
+                      )}
                       {canRemoveBot && (
                         <button
                           type="button"
