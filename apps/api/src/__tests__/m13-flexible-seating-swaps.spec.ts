@@ -89,13 +89,13 @@ describe('M13 API Integration — Ceiling-Only Seating, Ready-Only Start & Conse
       .expect(201);
     expect(dgRoomRes.body.data.maxPlayers).toBe(10);
 
-    // 2. Create Cờ Cá Ngựa without maxPlayers -> auto ceiling 4
-    const roomRes = await request(server)
+    // 1b. Host cannot open a second active room without closing or replacing the first (409 ROOM_HOST_LIMIT_EXCEEDED)
+    const duplicateRoomRes = await request(server)
       .post('/api/v1/rooms')
       .set('Authorization', 'Bearer host-token')
       .send({
         playMode: 'head_to_head',
-        name: 'Cá Ngựa Trần 4 Ghế',
+        name: 'Phòng Trùng Bị Chặn',
         visibility: 'public',
         initialStages: [
           {
@@ -108,7 +108,43 @@ describe('M13 API Integration — Ceiling-Only Seating, Ready-Only Start & Conse
           },
         ],
       })
+      .expect(409);
+    expect(duplicateRoomRes.body.error.code).toBe('ROOM_HOST_LIMIT_EXCEEDED');
+    expect(duplicateRoomRes.body.error.details.existingRoomId).toBe(dgRoomRes.body.data.id);
+
+    // GET /rooms/my-active returns the host's open room
+    const myActiveBefore = await request(server)
+      .get('/api/v1/rooms/my-active')
+      .set('Authorization', 'Bearer host-token')
+      .expect(200);
+    expect(myActiveBefore.body.data.id).toBe(dgRoomRes.body.data.id);
+
+    // Explicit replaceExisting: true closes the old room and opens the new one atomically
+    const roomRes = await request(server)
+      .post('/api/v1/rooms')
+      .set('Authorization', 'Bearer host-token')
+      .send({
+        playMode: 'head_to_head',
+        name: 'Cá Ngựa Trần 4 Ghế',
+        visibility: 'public',
+        replaceExisting: true,
+        initialStages: [
+          {
+            name: 'Cờ Cá Ngựa',
+            gameVersionId: caNguaVer,
+            participantFormat: 'free_for_all',
+            durationSeconds: 900,
+            maxAttempts: 1,
+            gameConfig: { horsesPerPlayer: 4 },
+          },
+        ],
+      })
       .expect(201);
+
+    const publicAfterReplace = await request(server).get('/api/v1/rooms/public').expect(200);
+    expect(publicAfterReplace.body.data).toHaveLength(1);
+    expect(publicAfterReplace.body.data[0].id).toBe(roomRes.body.data.id);
+    expect(publicAfterReplace.body.data[0].ownerPlayerId).toBe(roomRes.body.data.ownerPlayerId);
 
     const roomId: string = roomRes.body.data.id;
     const roomCode: string = roomRes.body.data.roomCode;

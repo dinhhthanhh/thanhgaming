@@ -147,6 +147,33 @@ export class RoomsService {
   async purgeStaleEphemeralData(): Promise<void> {
     const now = new Date();
     const guestCutoff = new Date(now.getTime() - 4 * 60 * 60 * 1000);
+    const abandonedWaitingCutoff = new Date(now.getTime() - 20 * 60 * 1000);
+
+    // Auto-expire abandoned waiting rooms idle > 20m with 0 live Socket.IO viewers
+    const staleWaitingRooms = await this.prismaService.db.room.findMany({
+      where: {
+        status: 'waiting',
+        createdAt: { lt: abandonedWaitingCutoff },
+      },
+      include: {
+        owner: { select: { authUserId: true } },
+      },
+      take: 30,
+    });
+    for (const r of staleWaitingRooms) {
+      if (this.realtimeBus.getOnlinePlayerIds(r.id).length > 0) continue;
+      if (r.owner.authUserId === null) {
+        await this.prismaService.db.room.delete({ where: { id: r.id } }).catch(() => undefined);
+      } else {
+        await this.prismaService.db.room
+          .update({
+            where: { id: r.id },
+            data: { status: 'expired', closedAt: now },
+          })
+          .catch(() => undefined);
+      }
+      this.realtimeBus.clearAllSeatRequestsForRoom(r.id);
+    }
 
     await this.prismaService.db.room.deleteMany({
       where: {
@@ -162,6 +189,27 @@ export class RoomsService {
         roomMemberships: { none: {} },
       },
     });
+  }
+
+  async getMyActiveHostedRoom(viewer: AuthenticatedActor | null): Promise<RoomSummary | null> {
+    if (!viewer) {
+      return null;
+    }
+    const now = new Date();
+    const activeRooms = await this.prismaService.db.room.findMany({
+      where: {
+        ownerPlayerId: viewer.player.id,
+        status: { in: ['draft', 'waiting', 'running'] },
+        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 1,
+    });
+    const first = activeRooms[0];
+    if (!first) {
+      return null;
+    }
+    return this.getRoomSummary(first.id, viewer);
   }
 
   async createRoom(params: {
@@ -190,6 +238,36 @@ export class RoomsService {
         5 * 60_000,
         'Bạn đã tạo quá nhiều phòng trong thời gian ngắn.',
       );
+
+      const now = new Date();
+      const activeOwnedRooms = await this.prismaService.db.room.findMany({
+        where: {
+          ownerPlayerId: existingActor.player.id,
+          status: { in: ['draft', 'waiting', 'running'] },
+          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+      });
+      if (activeOwnedRooms.length > 0) {
+        if (!input.replaceExisting) {
+          const first = activeOwnedRooms[0]!;
+          throw new DomainException(
+            'ROOM_HOST_LIMIT_EXCEEDED',
+            `Bạn đang làm Chủ phòng của "${first.name}" (Mã: ${first.roomCode}). Mỗi người chỉ được mở tối đa 1 phòng cùng lúc — hãy vào lại hoặc hủy phòng cũ trước!`,
+            HttpStatus.CONFLICT,
+            {
+              existingRoomId: first.id,
+              existingRoomCode: first.roomCode,
+              existingRoomName: first.name,
+              existingRoomStatus: first.status,
+            },
+          );
+        }
+        for (const oldRoom of activeOwnedRooms) {
+          await this.closeRoom(oldRoom.id, existingActor, 'Tự động hủy để mở phòng mới', requestId);
+        }
+      }
     }
 
     // Pre-validate atomic initialStages & game-specific seat bounds BEFORE opening DB transaction
@@ -861,6 +939,7 @@ export class RoomsService {
   }
 
   async listPublicRooms(query: PublicRoomsQuery): Promise<PublicRoomListItem[]> {
+    this.triggerBackgroundSweep();
     const now = new Date();
     const rooms = await this.prismaService.db.room.findMany({
       where: {
@@ -911,6 +990,7 @@ export class RoomsService {
         activePlayers: r._count.members,
         maxPlayers: r.maxPlayers,
         allowSpectators: r.allowSpectators,
+        ownerPlayerId: r.ownerPlayerId,
         hostDisplayName: r.owner.displayName,
         createdAt: r.createdAt.toISOString(),
       };

@@ -573,11 +573,11 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
         setActiveSocket(null);
       }
       setConfirmCloseOpen(false);
-      setFeedback({ kind: 'success', message: 'Đã đóng phòng chơi.' });
+      setFeedback({ kind: 'success', message: 'Đã hủy phòng chơi.' });
     } catch (err) {
       setFeedback({
         kind: 'error',
-        message: err instanceof ApiClientError ? err.message : 'Không thể đóng phòng.',
+        message: err instanceof ApiClientError ? err.message : 'Không thể hủy phòng.',
       });
     } finally {
       setIsClosingRoom(false);
@@ -1105,7 +1105,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                 className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20"
               >
                 <PowerOff className="h-3.5 w-3.5" />
-                Đóng phòng
+                Hủy phòng
               </button>
             )}
           </div>
@@ -1118,13 +1118,13 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                 htmlFor="close-room-reason"
                 className="block text-xs font-semibold text-rose-200"
               >
-                Bạn chắc chắn muốn kết thúc và đóng phòng chơi này?
+                Bạn chắc chắn muốn hủy phòng chơi này? Mọi người sẽ thấy phòng đã đóng.
               </label>
               <input
                 id="close-room-reason"
                 type="text"
                 maxLength={500}
-                placeholder="Ghi chú lý do đóng phòng (không bắt buộc)"
+                placeholder="Ghi chú lý do hủy phòng (không bắt buộc)"
                 value={closeReason}
                 onChange={(e) => setCloseReason(e.target.value)}
                 className="mt-1.5 w-full rounded-xl border border-rose-500/30 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-rose-400"
@@ -1145,8 +1145,28 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                 className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-500 disabled:opacity-50"
               >
                 {isClosingRoom && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Đóng phòng ngay
+                Xác nhận hủy phòng
               </button>
+            </div>
+          </div>
+        )}
+
+        {room.status === 'cancelled' && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-500/40 bg-rose-950/30 p-4 text-xs text-rose-100">
+            <span>Phòng này đã được hủy. Bạn có thể mở phòng mới hoặc quay lại sảnh chính.</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <Link
+                href="/rooms/new"
+                className="rounded-xl bg-emerald-500 px-3.5 py-2 font-extrabold text-slate-950 transition hover:bg-emerald-400"
+              >
+                Mở phòng mới
+              </Link>
+              <Link
+                href="/"
+                className="rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 font-semibold text-slate-200 hover:bg-slate-700"
+              >
+                Về trang chủ
+              </Link>
             </div>
           </div>
         )}

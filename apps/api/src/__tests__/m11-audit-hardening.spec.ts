@@ -237,6 +237,12 @@ describe('M11 Audit Hardening — H2H Auto-Finalize, Countdown Guard, Owner Prot
     // Bots also wait until countdown ends
     const botMoved = await tournamentsService.processPendingBotTurns();
     expect(botMoved).toBe(0);
+
+    await request(server)
+      .post(`/api/v1/rooms/${roomId}/close`)
+      .set('Authorization', 'Bearer host-token')
+      .send({})
+      .expect(200);
   });
 
   it('C4 & C5: blocks banned/unjoined outsiders from room:subscribe & protects spectating owner from Co-Host kick', async () => {
@@ -325,6 +331,12 @@ describe('M11 Audit Hardening — H2H Auto-Finalize, Countdown Guard, Owner Prot
       bannedSock.emit('room:subscribe', { roomId }, resolve);
     });
     expect(bannedAck.ok).toBe(false);
+
+    await request(server)
+      .post(`/api/v1/rooms/${roomId}/close`)
+      .set('Authorization', 'Bearer host-token')
+      .send({})
+      .expect(200);
   });
 
   it('I4 & I5: promotes Stage 2 when Stage 1 is deleted and enforces maxPlayers on updateMemberRole', async () => {

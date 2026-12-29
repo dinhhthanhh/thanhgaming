@@ -204,6 +204,12 @@ describe('M8 HTTP E2E — Hidden-State Isolation (UNO & Mèo Nổ) & Bot Turns',
     const hostIds = new Set(hostHand.map((c) => c.id));
     expect(g2Hand.some((c) => hostIds.has(c.id))).toBe(false);
     expect(specView.body.data[0].myPrivateState).toBeNull();
+
+    await request(server)
+      .post(`/api/v1/rooms/${roomId}/close`)
+      .set('Authorization', 'Bearer host-token')
+      .send({})
+      .expect(200);
   });
 
   it('hides Exploding Kittens deck and lets bots react cleanly (including pending_nope)', async () => {
@@ -289,6 +295,12 @@ describe('M8 HTTP E2E — Hidden-State Isolation (UNO & Mèo Nổ) & Bot Turns',
 
     const moved = await tournamentsService.processPendingBotTurns();
     expect(moved).toBeGreaterThanOrEqual(1);
+
+    await request(server)
+      .post(`/api/v1/rooms/${roomId}/close`)
+      .set('Authorization', 'Bearer host-token')
+      .send({})
+      .expect(200);
   });
 
   it('lets non-active Exploding Kittens bots react during pending_nope', async () => {

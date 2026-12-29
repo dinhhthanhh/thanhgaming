@@ -76,6 +76,7 @@ export const CreateRoomRequestSchema = z.object({
   allowSpectators: z.boolean().default(true),
   isBracket: z.boolean().default(false),
   turnDurationSeconds: z.coerce.number().int().min(10).max(90).default(25),
+  replaceExisting: z.boolean().default(false),
   initialStages: z.array(InitialRoomStageInputSchema).max(10).optional(),
 });
 export type CreateRoomRequest = z.infer<typeof CreateRoomRequestSchema>;
@@ -219,6 +220,7 @@ export const PublicRoomListItemSchema = z.object({
   activePlayers: z.number().int().nonnegative(),
   maxPlayers: z.number().int().positive(),
   allowSpectators: z.boolean(),
+  ownerPlayerId: z.string().uuid(),
   hostDisplayName: z.string(),
   createdAt: z.string().datetime(),
 });
@@ -231,6 +233,11 @@ export type PublicRoomsListResponse = z.infer<typeof PublicRoomsListResponseSche
 
 export const RoomResponseSchema = createApiSuccessEnvelopeSchema(RoomSummarySchema);
 export type RoomResponse = z.infer<typeof RoomResponseSchema>;
+
+export const MyActiveRoomResponseSchema = createApiSuccessEnvelopeSchema(
+  RoomSummarySchema.nullable(),
+);
+export type MyActiveRoomResponse = z.infer<typeof MyActiveRoomResponseSchema>;
 
 export const JoinRoomResponseSchema = createApiSuccessEnvelopeSchema(
   z.object({

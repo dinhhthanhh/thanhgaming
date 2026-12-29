@@ -10,6 +10,7 @@ import {
   RoomExperienceCategorySchema,
   type RoomExperienceCategory,
   type PlayerIdentity,
+  type RoomSummary,
   type RoomVisibility,
   getExperienceDescriptor,
 } from '@thanhgaming/contracts';
@@ -26,6 +27,7 @@ import {
   Sparkles,
   Swords,
   Timer,
+  Trash2,
   Trophy,
   UserCheck,
   Users,
@@ -33,7 +35,14 @@ import {
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { type FormEvent, useEffect, useMemo, useState } from 'react';
-import { ApiClientError, createRoom, fetchCompatibleGames, fetchMe } from '@/lib/api-client';
+import {
+  ApiClientError,
+  closeRoom,
+  createRoom,
+  fetchCompatibleGames,
+  fetchMe,
+  fetchMyActiveRoom,
+} from '@/lib/api-client';
 import { subscribeAuthChanges } from '@/lib/supabase-auth';
 
 const CATEGORY_ICONS: Readonly<Record<RoomExperienceCategory, typeof Swords>> = {
@@ -115,6 +124,9 @@ export function CreateRoomWizard() {
   );
 
   const [viewer, setViewer] = useState<PlayerIdentity | null>(null);
+  const [myActiveRoom, setMyActiveRoom] = useState<RoomSummary | null>(null);
+  const [isCancellingExisting, setIsCancellingExisting] = useState(false);
+  const [hostLimitConflict, setHostLimitConflict] = useState(false);
   const [hostNickname, setHostNickname] = useState('');
 
   const [allModeGames, setAllModeGames] = useState<readonly GameCatalogItem[]>([]);
@@ -148,8 +160,12 @@ export function CreateRoomWizard() {
     const controller = new AbortController();
     const syncViewer = async () => {
       try {
-        const me = await fetchMe(controller.signal);
+        const [me, active] = await Promise.all([
+          fetchMe(controller.signal),
+          fetchMyActiveRoom(controller.signal),
+        ]);
         setViewer(me);
+        setMyActiveRoom(active);
         if (me) {
           setHostNickname((prev) => prev || me.displayName);
         }
@@ -297,9 +313,26 @@ export function CreateRoomWizard() {
     return 100;
   }, [isDuelBracket, primarySingleGame, selectedCategory]);
 
-  const handleCreateSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const handleCancelExistingRoom = async () => {
+    if (!myActiveRoom) return;
     setSubmitError(null);
+    setIsCancellingExisting(true);
+    try {
+      await closeRoom(myActiveRoom.id, 'Hủy phòng cũ từ trang tạo phòng');
+      setMyActiveRoom(null);
+      setHostLimitConflict(false);
+    } catch (err) {
+      setSubmitError(
+        err instanceof ApiClientError ? err.message : 'Chưa thể hủy phòng cũ lúc này.',
+      );
+    } finally {
+      setIsCancellingExisting(false);
+    }
+  };
+
+  const submitCreateRoom = async (replaceExisting: boolean) => {
+    setSubmitError(null);
+    setHostLimitConflict(false);
 
     if (!selectedCategory || !selectedPlayMode || !experienceDescriptor) {
       setSubmitError('Bạn hãy chọn kiểu phòng ở Bước 1 trước nhé.');
@@ -356,6 +389,7 @@ export function CreateRoomWizard() {
       allowSpectators: selectedPlayMode === 'head_to_head' ? true : allowSpectators,
       isBracket: selectedCategory === 'duel_1v1' ? isDuelBracket : false,
       turnDurationSeconds,
+      replaceExisting,
       initialStages,
     });
 
@@ -369,6 +403,10 @@ export function CreateRoomWizard() {
       const created = await createRoom(parsed.data);
       router.push(`/rooms/${created.id}`);
     } catch (err) {
+      if (err instanceof ApiClientError && err.code === 'ROOM_HOST_LIMIT_EXCEEDED') {
+        setHostLimitConflict(true);
+        void fetchMyActiveRoom().then((active) => setMyActiveRoom(active));
+      }
       setSubmitError(
         err instanceof ApiClientError
           ? err.message
@@ -376,6 +414,11 @@ export function CreateRoomWizard() {
       );
       setIsSubmitting(false);
     }
+  };
+
+  const handleCreateSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    await submitCreateRoom(false);
   };
 
   const stepItems = [
@@ -415,6 +458,43 @@ export function CreateRoomWizard() {
           </Link>
         )}
       </div>
+
+      {/* Cảnh báo nếu đang làm Chủ phòng của 1 phòng khác */}
+      {myActiveRoom && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/50 bg-amber-500/10 p-4 text-xs">
+          <div className="space-y-0.5 text-amber-100">
+            <p className="font-extrabold">
+              Bạn đang làm Chủ phòng của &ldquo;{myActiveRoom.name}&rdquo; (Mã:{' '}
+              <span className="font-mono">{myActiveRoom.roomCode}</span>).
+            </p>
+            <p className="text-amber-200/85">
+              Mỗi người chỉ được mở tối đa 1 phòng cùng lúc — hãy vào lại hoặc hủy phòng cũ trước
+              khi mở bàn mới.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href={`/rooms/${myActiveRoom.id}`}
+              className="rounded-xl bg-indigo-500 px-3.5 py-2 font-extrabold text-white transition hover:bg-indigo-400"
+            >
+              Quay lại phòng đang mở
+            </Link>
+            <button
+              type="button"
+              disabled={isCancellingExisting}
+              onClick={() => void handleCancelExistingRoom()}
+              className="inline-flex items-center gap-1 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 py-2 font-bold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-50"
+            >
+              {isCancellingExisting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="h-3.5 w-3.5" />
+              )}
+              Hủy phòng cũ ngay
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Thanh bước tiến trình */}
       <ol className="grid gap-2.5 sm:grid-cols-3">
@@ -457,10 +537,27 @@ export function CreateRoomWizard() {
       {submitError && (
         <div
           role="alert"
-          className="flex items-start gap-2.5 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-200"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-200"
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-          <span>{submitError}</span>
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+            <span>{submitError}</span>
+          </div>
+          {hostLimitConflict && (
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => void submitCreateRoom(true)}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-extrabold text-white transition hover:bg-rose-500 disabled:opacity-50"
+            >
+              {isSubmitting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="h-3.5 w-3.5" />
+              )}
+              Hủy phòng cũ &amp; mở phòng mới ngay
+            </button>
+          )}
         </div>
       )}
 

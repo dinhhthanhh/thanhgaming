@@ -22,6 +22,7 @@ import {
   JoinRoomRequestSchema,
   type JoinRoomResponse,
   ModerationActionRequestSchema,
+  type MyActiveRoomResponse,
   type PublicRoomsListResponse,
   PublicRoomsQuerySchema,
   RespondSeatChangeRequestSchema,
@@ -120,6 +121,14 @@ export class RoomsController {
     const query = parseWithSchema(PublicRoomsQuerySchema, rawQuery ?? {});
     const rooms = await this.roomsService.listPublicRooms(query);
     return { data: rooms, meta: { requestId } };
+  }
+
+  @Get('my-active')
+  async getMyActiveRoom(@Req() req: RequestWithContext): Promise<MyActiveRoomResponse> {
+    const requestId = getOrCreateRequestId(req);
+    const viewer = await this.authService.resolveOptionalActor(req);
+    const room = await this.roomsService.getMyActiveHostedRoom(viewer);
+    return { data: room, meta: { requestId } };
   }
 
   @Get(':roomId')

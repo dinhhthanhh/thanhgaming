@@ -480,6 +480,8 @@ export class InMemoryPrismaStore {
         }: {
           where: {
             visibility?: RoomVisibility;
+            ownerPlayerId?: string;
+            createdAt?: { lt: Date };
             status?: { in: RoomStatus[] };
             playMode?: PlayMode;
             OR?: { expiresAt?: null | { gt: Date } }[];
@@ -489,6 +491,10 @@ export class InMemoryPrismaStore {
           const filtered = Array.from(this.rooms.values())
             .filter((r) => {
               if (where.visibility && r.visibility !== where.visibility) return false;
+              if (where.ownerPlayerId && r.ownerPlayerId !== where.ownerPlayerId) return false;
+              if (where.createdAt?.lt && r.createdAt.getTime() >= where.createdAt.lt.getTime()) {
+                return false;
+              }
               if (where.status?.in && !where.status.in.includes(r.status)) return false;
               if (where.playMode && r.playMode !== where.playMode) return false;
               if (where.OR) {
@@ -830,12 +836,41 @@ export class InMemoryPrismaStore {
           this.stages.delete(where.id);
         },
         deleteMany: async ({ where }: { where: { tournamentId: string } }) => {
+          const deletedStageIds = new Set<string>();
           for (const [id, st] of this.stages.entries()) {
             if (st.tournamentId === where.tournamentId) {
+              deletedStageIds.add(id);
               this.stages.delete(id);
             }
           }
-          return { count: 1 };
+          if (deletedStageIds.size > 0) {
+            for (const [id, m] of this.matches.entries()) {
+              if (deletedStageIds.has(m.stageId)) {
+                this.matches.delete(id);
+                for (const [msId, ms] of this.matchSides.entries()) {
+                  if (ms.matchId === id) this.matchSides.delete(msId);
+                }
+              }
+            }
+            for (const [id, sess] of this.sessions.entries()) {
+              if (deletedStageIds.has(sess.stageId)) {
+                this.sessions.delete(id);
+                for (const [aId, a] of this.attempts.entries()) {
+                  if (a.sessionId === id) this.attempts.delete(aId);
+                }
+                for (const [eId, ev] of this.actionEvents.entries()) {
+                  if (ev.sessionId === id) this.actionEvents.delete(eId);
+                }
+              }
+            }
+            for (const [id, r] of this.stageResults.entries()) {
+              if (deletedStageIds.has(r.stageId)) this.stageResults.delete(id);
+            }
+            for (const [id, sp] of this.stageParticipants.entries()) {
+              if (deletedStageIds.has(sp.stageId)) this.stageParticipants.delete(id);
+            }
+          }
+          return { count: deletedStageIds.size };
         },
         findMany: async ({
           where,

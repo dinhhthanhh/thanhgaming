@@ -13,6 +13,7 @@ import {
   MatchActionResponseSchema,
   type MatchView,
   MeResponseSchema,
+  MyActiveRoomResponseSchema,
   type PlayHistoryItem,
   PlayHistoryListResponseSchema,
   type PlayMode,
@@ -248,6 +249,15 @@ export async function fetchRoomSnapshot(
   );
   recordServerNow(envelope.data.serverNow);
   return envelope.data;
+}
+
+export async function fetchMyActiveRoom(signal?: AbortSignal): Promise<RoomSummary | null> {
+  try {
+    const envelope = await requestJson('/rooms/my-active', MyActiveRoomResponseSchema, { signal });
+    return envelope.data;
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchPublicRooms(

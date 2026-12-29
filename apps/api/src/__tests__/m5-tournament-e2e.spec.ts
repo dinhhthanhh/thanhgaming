@@ -522,6 +522,12 @@ describe('M5 End-to-End Tournament Orchestration — Multi-Stage Elimination & H
       .send({ seat: 'player' })
       .expect(200);
     expect(sitRes.body.data.role).toBe('player');
+
+    await request(server)
+      .post(`/api/v1/rooms/${roomId}/close`)
+      .set('Authorization', 'Bearer host-token')
+      .send({})
+      .expect(200);
   });
 
   it('runs a 3-player Cờ Cá Ngựa room (maxPlayers=4) and caps logged-in play history strictly at 10 while saving 0 for Guests', async () => {
@@ -593,6 +599,12 @@ describe('M5 End-to-End Tournament Orchestration — Multi-Stage Elimination & H
     expect(guestHistoryRes.body.data).toEqual([]);
 
     // Play 12 quick Caro matches on logged-in Host account and verify DB retains strictly 10!
+    await request(server)
+      .post(`/api/v1/rooms/${ludoRoom.body.data.id}/close`)
+      .set('Authorization', 'Bearer host-token')
+      .send({})
+      .expect(200);
+
     const caroVersionId = store.gameVersions.find((g) => g.game.gameKey === 'caro')!.id;
     const caroRoom = await request(server)
       .post('/api/v1/rooms')

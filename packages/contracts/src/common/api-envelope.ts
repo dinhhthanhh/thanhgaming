@@ -16,6 +16,7 @@ export const ApiErrorCodeSchema = z.enum([
   'ROOM_NOT_FOUND',
   'ROOM_FULL',
   'ROOM_CLOSED',
+  'ROOM_HOST_LIMIT_EXCEEDED',
   'ROOM_PASSWORD_INVALID',
   'MEMBER_NOT_FOUND',
   'STAGE_INVALID_STATE',

@@ -24,11 +24,12 @@
 |---|---|---|---|
 | GET | `/play-modes` | Public | Three creation modes and metadata |
 | GET | `/games?playMode=...` | Public | Filtered game catalog (with dynamic `uiConfigFields`) |
-| GET | `/rooms/public?playMode=...` | Public | Discover active public rooms for 1-click joining |
+| GET | `/rooms/public?playMode=...` | Public | Discover active public rooms for 1-click joining (includes `ownerPlayerId`) |
+| GET | `/rooms/my-active` | Optional Auth | Returns the viewer's single active hosted `RoomSummary | null` |
 | GET | `/me/history` | Account/Guest | Recent 10 match summaries (logged-in accounts only; empty for guests) |
 | POST | `/sessions/register` | Public (rate-limited) | Register confirmed account via Supabase Auth |
 | POST | `/sessions/socket-token` | Guest/account | Issue short-lived WebSocket handshake ticket |
-| POST | `/rooms` | Guest/account | Create room + draft tournament + optional `initialStages` atomically (`maxPlayers` optional ceiling derived from game manifest; `isBracket`, `turnDurationSeconds`) |
+| POST | `/rooms` | Guest/account | Create room + draft tournament + optional `initialStages` atomically (max 1 active room per host; returns `409 ROOM_HOST_LIMIT_EXCEEDED` unless `replaceExisting: true`; `maxPlayers` optional ceiling derived from game manifest; `isBracket`, `turnDurationSeconds`) |
 | POST | `/rooms/join` | Guest/account | Join room; auto-seats overflow/latecomers as `spectator` in `head_to_head` (`autoSeatedAsSpectator: true`) |
 | POST | `/rooms/:id/bots` | Host/Co-host | Add an AI Bot seat to an open `head_to_head` room slot |
 | DELETE | `/rooms/:id/bots/:botPlayerId` | Host/Co-host | Remove an AI Bot seat while room is `waiting` |
@@ -374,6 +375,7 @@ Public leaderboard chỉ hiển thị display name, avatar public, rank, score/m
 | `ROLE_FORBIDDEN` | 403 | Không đủ quyền |
 | `ROOM_NOT_FOUND` | 404 | Không tìm thấy/ẩn room |
 | `ROOM_FULL` | 409 | Đủ capacity |
+| `ROOM_HOST_LIMIT_EXCEEDED` | 409 | Chủ phòng đã có 1 phòng đang mở (`details` trả `existingRoomId/Code/Name/Status`); truyền `replaceExisting: true` hoặc hủy phòng cũ trước |
 | `ROOM_PASSWORD_INVALID` | 403 | Password sai |
 | `STAGE_INVALID_STATE` | 409 | Stage state không cho phép action |
 | `STAGE_CONFIG_LOCKED` | 409 | Config đã khóa |

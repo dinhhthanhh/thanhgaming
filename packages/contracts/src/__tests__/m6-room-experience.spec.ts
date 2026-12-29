@@ -66,6 +66,7 @@ describe('M6 Contracts — 4 Room Experience Categories, Dynamic Game Configs & 
       activePlayers: 2,
       maxPlayers: 4,
       allowSpectators: true,
+      ownerPlayerId: '22222222-2222-4222-8222-222222222222',
       hostDisplayName: 'Thanh',
       createdAt: new Date().toISOString(),
     });
