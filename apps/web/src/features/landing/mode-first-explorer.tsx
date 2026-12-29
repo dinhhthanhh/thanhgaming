@@ -43,7 +43,7 @@ export function ModeFirstExplorer() {
                   {item.labelVi}
                 </span>
                 {isSelected && (
-                  <span className="rounded-full bg-indigo-500/20 px-2 py-0.5 text-[10px] font-semibold text-indigo-200">
+                  <span className="shrink-0 whitespace-nowrap rounded-full bg-indigo-500/20 px-2 py-0.5 text-[10px] font-semibold text-indigo-200">
                     Đang xem
                   </span>
                 )}
@@ -88,7 +88,11 @@ export function ModeFirstExplorer() {
             </div>
 
             <Link
-              href={`/rooms/new?mode=${activeDescriptor.playMode}`}
+              href={
+                activeDescriptor.playMode === 'head_to_head'
+                  ? '/rooms/new'
+                  : `/rooms/new?mode=${activeDescriptor.playMode}`
+              }
               className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-400"
             >
               Mở phòng {activeDescriptor.labelVi}
@@ -103,18 +107,22 @@ export function ModeFirstExplorer() {
             {activeDescriptor.roadmapGames.map((game) => (
               <li
                 key={game.gameKey}
-                className="flex items-center justify-between rounded-xl border border-slate-800/90 bg-slate-900/80 px-3.5 py-2.5"
+                className="flex items-center justify-between gap-2 rounded-xl border border-slate-800/90 bg-slate-900/80 px-3.5 py-2.5"
               >
                 <span className="text-sm font-semibold text-white">{game.displayName}</span>
-                <span
-                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                    game.priority === 'P0'
-                      ? 'bg-emerald-500/15 text-emerald-300'
-                      : 'bg-slate-800 text-slate-400'
-                  }`}
-                >
-                  {game.priority === 'P0' ? 'Chơi ngay' : 'Sắp ra mắt'}
-                </span>
+                {game.priority === 'P0' ? (
+                  <Link
+                    href={`/rooms/new?mode=${activeDescriptor.playMode}&game=${game.gameKey}`}
+                    className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-3 py-1 text-[11px] font-extrabold text-emerald-300 transition hover:bg-emerald-500 hover:text-slate-950"
+                  >
+                    Mở bàn ngay
+                    <ArrowRight className="h-3 w-3" />
+                  </Link>
+                ) : (
+                  <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] font-semibold text-slate-400">
+                    Sắp ra mắt
+                  </span>
+                )}
               </li>
             ))}
           </ul>

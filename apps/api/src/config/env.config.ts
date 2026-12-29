@@ -71,6 +71,7 @@ function parseAllowedOrigins(sources: readonly (string | undefined)[]): string[]
 const RawApiEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).optional(),
   GUEST_SESSION_TTL_SECONDS: z.coerce.number().int().min(60).max(2_592_000).default(86_400),
   COOKIE_DOMAIN: z.string().trim().min(1).default('localhost'),
 });
@@ -78,6 +79,7 @@ const RawApiEnvSchema = z.object({
 export interface ApiEnvConfig {
   readonly nodeEnv: 'development' | 'test' | 'production';
   readonly port: number;
+  readonly trustProxyHops: number;
   readonly corsOrigins: readonly string[];
   readonly databaseUrl: string | undefined;
   readonly directUrl: string | undefined;
@@ -101,6 +103,7 @@ export function validateApiEnv(rawEnv: Record<string, unknown>): ApiEnvConfig {
   const baseParsed = RawApiEnvSchema.safeParse({
     NODE_ENV: rawEnv['NODE_ENV'],
     PORT: rawEnv['PORT'],
+    TRUST_PROXY_HOPS: rawEnv['TRUST_PROXY_HOPS'],
     GUEST_SESSION_TTL_SECONDS: rawEnv['GUEST_SESSION_TTL_SECONDS'],
     COOKIE_DOMAIN: cleanValue(rawEnv['COOKIE_DOMAIN']) ?? 'localhost',
   });
@@ -112,13 +115,14 @@ export function validateApiEnv(rawEnv: Record<string, unknown>): ApiEnvConfig {
     throw new Error(`Invalid API environment configuration (${summary})`);
   }
 
+  const corsSources = [
+    cleanValue(rawEnv['CORS_ORIGINS']),
+    cleanValue(rawEnv['ALLOWED_ORIGINS']),
+    cleanValue(rawEnv['FRONTEND_URL']),
+  ];
   let corsOrigins: string[];
   try {
-    corsOrigins = parseAllowedOrigins([
-      cleanValue(rawEnv['CORS_ORIGINS']),
-      cleanValue(rawEnv['ALLOWED_ORIGINS']),
-      cleanValue(rawEnv['FRONTEND_URL']),
-    ]);
+    corsOrigins = parseAllowedOrigins(corsSources);
   } catch (err) {
     throw new Error(
       `Invalid API environment configuration (CORS/ALLOWED_ORIGINS: ${err instanceof Error ? err.message : 'Invalid URL'})`,
@@ -148,6 +152,7 @@ export function validateApiEnv(rawEnv: Record<string, unknown>): ApiEnvConfig {
     (supabaseUrl ? `${supabaseUrl}/auth/v1` : undefined);
   const guestSecretInput = cleanValue(rawEnv['GUEST_JWT_SECRET']);
 
+  const supabaseSecretKey = cleanValue(rawEnv['SUPABASE_SECRET_KEY']);
   if (baseParsed.data.NODE_ENV === 'production') {
     const missing: string[] = [];
     if (!databaseUrl) {
@@ -159,6 +164,9 @@ export function validateApiEnv(rawEnv: Record<string, unknown>): ApiEnvConfig {
     if (!guestSecretInput || guestSecretInput.length < 32) {
       missing.push('GUEST_JWT_SECRET (>= 32 chars)');
     }
+    if (!corsSources.some(Boolean)) {
+      missing.push('CORS_ORIGINS/ALLOWED_ORIGINS/FRONTEND_URL');
+    }
     if (missing.length > 0) {
       throw new Error(`Invalid production API environment configuration: ${missing.join(', ')}`);
     }
@@ -167,14 +175,16 @@ export function validateApiEnv(rawEnv: Record<string, unknown>): ApiEnvConfig {
   return {
     nodeEnv: baseParsed.data.NODE_ENV,
     port: baseParsed.data.PORT,
+    trustProxyHops:
+      baseParsed.data.TRUST_PROXY_HOPS ?? (baseParsed.data.NODE_ENV === 'production' ? 2 : 1),
     corsOrigins,
     databaseUrl,
     directUrl: cleanValue(rawEnv['DIRECT_URL']),
     isDatabaseConfigured: Boolean(databaseUrl),
     supabaseUrl,
     supabasePublishableKey: cleanValue(rawEnv['SUPABASE_PUBLISHABLE_KEY']),
-    supabaseSecretKey: cleanValue(rawEnv['SUPABASE_SECRET_KEY']),
-    hasSupabaseSecretKey: Boolean(cleanValue(rawEnv['SUPABASE_SECRET_KEY'])),
+    supabaseSecretKey,
+    hasSupabaseSecretKey: Boolean(supabaseSecretKey),
     supabaseJwksUrl,
     supabaseJwtIssuer,
     guestJwtSecret: guestSecretInput ?? 'dev-only-ephemeral-guest-secret-not-for-production',

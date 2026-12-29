@@ -34,7 +34,7 @@ class ConfiguredSocketIoAdapter extends IoAdapter {
 export function configureNestApp(app: INestApplication, envConfig: ApiEnvConfig): void {
   const expressApp = app.getHttpAdapter().getInstance() as Express;
   expressApp.disable('x-powered-by');
-  expressApp.set('trust proxy', 1);
+  expressApp.set('trust proxy', envConfig.trustProxyHops);
 
   app.use(requestIdMiddleware);
   app.use(json({ limit: '256kb' }));

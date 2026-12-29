@@ -7,8 +7,10 @@ export const SlidingPuzzleConfigSchema = z.object({
 });
 export type SlidingPuzzleConfig = z.infer<typeof SlidingPuzzleConfigSchema>;
 
+export const SLIDING_PUZZLE_MAX_MOVES = 5_000;
+
 export const SlidingPuzzleSubmissionSchema = z.object({
-  moves: z.array(z.number().int().min(1).max(15)).min(1).max(2000),
+  moves: z.array(z.number().int().min(1).max(15)).min(1).max(SLIDING_PUZZLE_MAX_MOVES),
 });
 export type SlidingPuzzleSubmission = z.infer<typeof SlidingPuzzleSubmissionSchema>;
 

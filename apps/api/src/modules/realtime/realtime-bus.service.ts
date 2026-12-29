@@ -1,8 +1,16 @@
 import { Global, Injectable, Module } from '@nestjs/common';
+import type { DrawCanvasCommand } from '@thanhgaming/contracts';
 import type { Server } from 'socket.io';
+
+const MAX_CANVAS_MATCHES = 100;
+const MAX_CANVAS_COMMANDS_PER_TURN = 250;
 
 export function toRoomChannel(roomId: string): string {
   return `room:${roomId}`;
+}
+
+export function toPlayerChannel(playerId: string): string {
+  return `player:${playerId}`;
 }
 
 @Injectable()
@@ -12,23 +20,23 @@ export class RealtimeEventsBus {
   private readonly roomSockets = new Map<string, Map<string, Set<string>>>();
   // socketId -> Set<roomId>
   private readonly socketRooms = new Map<string, Set<string>>();
-  // playerId -> ISO timestamp
-  private readonly lastSeenByPlayer = new Map<string, string>();
+  // Ephemeral RAM-only canvas buffer: matchId -> { turnIndex, commands } (zero disk writes)
+  private readonly drawCanvasByMatch = new Map<
+    string,
+    { turnIndex: number; commands: DrawCanvasCommand[] }
+  >();
 
   bindServer(server: Server): void {
     this.server = server;
   }
 
-  touchPresence(playerId: string): string {
-    const now = new Date().toISOString();
-    this.lastSeenByPlayer.set(playerId, now);
-    if (this.lastSeenByPlayer.size > 10_000) {
-      const oldestKey = this.lastSeenByPlayer.keys().next().value;
-      if (oldestKey !== undefined) {
-        this.lastSeenByPlayer.delete(oldestKey);
-      }
-    }
-    return now;
+  touchPresence(): string {
+    return new Date().toISOString();
+  }
+
+  hasRoomsForSocket(socketId: string): boolean {
+    const rooms = this.socketRooms.get(socketId);
+    return Boolean(rooms && rooms.size > 0);
   }
 
   trackRoomJoin(
@@ -39,7 +47,7 @@ export class RealtimeEventsBus {
     readonly becameOnline: boolean;
     readonly lastSeenAt: string;
   } {
-    const lastSeenAt = this.touchPresence(playerId);
+    const lastSeenAt = this.touchPresence();
     let playersMap = this.roomSockets.get(roomId);
     if (!playersMap) {
       playersMap = new Map<string, Set<string>>();
@@ -72,7 +80,7 @@ export class RealtimeEventsBus {
     readonly becameOffline: boolean;
     readonly lastSeenAt: string;
   } {
-    const lastSeenAt = this.touchPresence(playerId);
+    const lastSeenAt = this.touchPresence();
     this.socketRooms.get(socketId)?.delete(roomId);
     if (this.socketRooms.get(socketId)?.size === 0) {
       this.socketRooms.delete(socketId);
@@ -119,6 +127,50 @@ export class RealtimeEventsBus {
 
   emitToRoom(roomId: string, event: string, payload: unknown): void {
     this.server?.to(toRoomChannel(roomId)).emit(event, payload);
+  }
+
+  emitToPlayer(playerId: string, event: string, payload: unknown): void {
+    this.server?.to(toPlayerChannel(playerId)).emit(event, payload);
+  }
+
+  appendDrawCommand(matchId: string, turnIndex: number, command: DrawCanvasCommand): void {
+    let entry = this.drawCanvasByMatch.get(matchId);
+    if (!entry || entry.turnIndex !== turnIndex) {
+      entry = { turnIndex, commands: [] };
+      this.drawCanvasByMatch.set(matchId, entry);
+      if (this.drawCanvasByMatch.size > MAX_CANVAS_MATCHES) {
+        const oldestKey = this.drawCanvasByMatch.keys().next().value;
+        if (oldestKey) {
+          this.drawCanvasByMatch.delete(oldestKey);
+        }
+      }
+    }
+    if (command.kind === 'clear') {
+      entry.commands = [];
+      return;
+    }
+    if (command.kind === 'undo') {
+      entry.commands.pop();
+      return;
+    }
+    if (entry.commands.length < MAX_CANVAS_COMMANDS_PER_TURN) {
+      entry.commands.push(command);
+    }
+  }
+
+  getDrawCanvas(matchId: string): {
+    readonly turnIndex: number;
+    readonly commands: readonly DrawCanvasCommand[];
+  } {
+    const entry = this.drawCanvasByMatch.get(matchId);
+    if (!entry) {
+      return { turnIndex: 0, commands: [] };
+    }
+    return { turnIndex: entry.turnIndex, commands: entry.commands };
+  }
+
+  clearDrawCanvas(matchId: string): void {
+    this.drawCanvasByMatch.delete(matchId);
   }
 }
 

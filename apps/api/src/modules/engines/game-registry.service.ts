@@ -2,9 +2,13 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import {
   BUILTIN_GAME_MANIFESTS,
   type BuiltinGameManifest,
+  BlockBlastConfigSchema,
   CaroConfigSchema,
   CoCaNguaConfigSchema,
+  DrawAndGuessConfigSchema,
+  ExplodingKittensConfigSchema,
   FlappyBirdConfigSchema,
+  UnoConfigSchema,
   PikachuConfigSchema,
   type PlayMode,
   SlidingPuzzleConfigSchema,
@@ -56,6 +60,20 @@ export class GameRegistryService {
           return PikachuConfigSchema.safeParse(rawConfig ?? {});
         case 'flappy-bird':
           return FlappyBirdConfigSchema.safeParse(rawConfig ?? {});
+        case 'block-blast':
+          return BlockBlastConfigSchema.safeParse(rawConfig ?? {});
+        case 'uno':
+          return UnoConfigSchema.safeParse(rawConfig ?? {});
+        case 'exploding-kittens':
+          return ExplodingKittensConfigSchema.safeParse(rawConfig ?? {});
+        case 'draw-and-guess':
+          return DrawAndGuessConfigSchema.safeParse(rawConfig ?? {});
+        default:
+          throw new DomainException(
+            'NOT_FOUND',
+            `Trò chơi ${manifest.gameKey} chưa được kích hoạt schema cấu hình.`,
+            HttpStatus.NOT_FOUND,
+          );
       }
     })();
 

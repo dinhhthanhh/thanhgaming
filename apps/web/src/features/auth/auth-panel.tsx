@@ -57,7 +57,10 @@ export function AuthPanel({ isSupabaseConfigured }: AuthPanelProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const rawNext = searchParams.get('next');
-  const nextPath = rawNext && rawNext.startsWith('/') ? rawNext : '/rooms/new';
+  const nextPath =
+    rawNext && rawNext.startsWith('/') && !rawNext.startsWith('//') && !rawNext.startsWith('/\\')
+      ? rawNext
+      : '/rooms/new';
 
   const [identity, setIdentity] = useState<PlayerIdentity | null>(null);
   const [accountEmail, setAccountEmail] = useState<string | null>(null);
@@ -100,6 +103,13 @@ export function AuthPanel({ isSupabaseConfigured }: AuthPanelProps) {
         if (bundle.me) {
           setProfileName(bundle.me.displayName);
         }
+        if (bundle.me && !bundle.me.isGuest) {
+          // Signed-in account doesn't need Google OAuth probe
+        } else {
+          void checkGoogleOAuthEnabled().then((enabled) => {
+            setGoogleEnabled(enabled);
+          });
+        }
       })
       .catch((err: unknown) => {
         if (err instanceof DOMException && err.name === 'AbortError') {
@@ -114,12 +124,11 @@ export function AuthPanel({ isSupabaseConfigured }: AuthPanelProps) {
         setIsLoadingIdentity(false);
       });
 
-    void checkGoogleOAuthEnabled().then((enabled) => {
-      setGoogleEnabled(enabled);
-    });
-
+    let authChangeController: AbortController | null = null;
     const unsubscribe = subscribeAuthChanges(() => {
-      void fetchCurrentIdentityBundle()
+      authChangeController?.abort();
+      authChangeController = new AbortController();
+      void fetchCurrentIdentityBundle(authChangeController.signal)
         .then((bundle) => {
           setIdentity(bundle.me);
           setAccountEmail(bundle.email);
@@ -133,6 +142,7 @@ export function AuthPanel({ isSupabaseConfigured }: AuthPanelProps) {
 
     return () => {
       controller.abort();
+      authChangeController?.abort();
       unsubscribe();
     };
   }, []);

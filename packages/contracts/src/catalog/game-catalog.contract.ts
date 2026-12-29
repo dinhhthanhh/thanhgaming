@@ -9,6 +9,10 @@ import {
   PlayModeSchema,
   ResultValidationStrategySchema,
 } from '../common/enums.js';
+import {
+  GameConfigFieldDescriptorSchema,
+  RoomExperienceCategorySchema,
+} from '../games/manifests.js';
 
 export const GameListQuerySchema = z.object({
   playMode: PlayModeSchema,
@@ -24,6 +28,7 @@ export const GameCatalogItemSchema = z.object({
   name: z.string().min(1).max(120),
   description: z.string().nullable(),
   category: z.string().nullable(),
+  experienceCategory: RoomExperienceCategorySchema.optional(),
   thumbnailUrl: z.string().url().nullable(),
   supportedPlayModes: z.array(PlayModeSchema).min(1),
   supportedFormats: z.array(ParticipantFormatSchema).min(1),
@@ -33,6 +38,7 @@ export const GameCatalogItemSchema = z.object({
   validationStrategy: ResultValidationStrategySchema,
   configSchema: z.record(z.string(), z.unknown()),
   defaultConfig: z.record(z.string(), z.unknown()),
+  uiConfigFields: z.array(GameConfigFieldDescriptorSchema).default([]),
 });
 export type GameCatalogItem = z.infer<typeof GameCatalogItemSchema>;
 

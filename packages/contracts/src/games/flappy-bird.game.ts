@@ -34,6 +34,7 @@ export function getFlappyPipeCenterY(publicSeed: string, pipeIndex: number): num
 export function verifyFlappyBirdSubmission(params: {
   readonly rawSubmission: unknown;
   readonly serverElapsedMs: number;
+  readonly gameConfig?: unknown;
 }):
   | {
       readonly valid: true;
@@ -47,22 +48,31 @@ export function verifyFlappyBirdSubmission(params: {
     return { valid: false, reason: 'Dữ liệu điểm số gửi lên không hợp lệ.' };
   }
 
-  const { score, flaps, clientDurationMs } = parsed.data;
+  const cfgParsed = FlappyBirdConfigSchema.safeParse(params.gameConfig ?? {});
+  const pipeSpeed = cfgParsed.success ? cfgParsed.data.pipeSpeed : 2.5;
+
+  const { score, flaps } = parsed.data;
   if (score > 0 && flaps < 1) {
     return { valid: false, reason: 'Số lần vỗ cánh không khớp với điểm số.' };
   }
+  if (score >= 4 && flaps < Math.max(1, Math.floor(score * 0.4))) {
+    return { valid: false, reason: 'Số lần vỗ cánh quá thấp so với điểm số ghi nhận.' };
+  }
 
-  // At default pipe spacing/speed, crossing 1 pipe takes ~1.3s; enforce >= 850ms/pipe bound
-  const minPhysicalDurationMs = score * 850;
-  const effectiveDurationMs = Math.min(params.serverElapsedMs + 2_000, clientDurationMs + 1_500);
-  if (score >= 3 && effectiveDurationMs < minPhysicalDurationMs) {
-    return { valid: false, reason: 'Tốc độ ghi điểm vượt ngưỡng vật lý hợp lệ của trò chơi.' };
+  // Exact canvas physics cadence: first pipe travels ~396px, each next pipe spaced 195px, 16.667ms/frame
+  if (score >= 3) {
+    const firstPipeMs = (396 / pipeSpeed) * 16.667;
+    const perPipeMs = (195 / pipeSpeed) * 16.667;
+    const minPhysicalDurationMs = Math.floor((firstPipeMs + (score - 1) * perPipeMs) * 0.85);
+    if (params.serverElapsedMs + 1_200 < minPhysicalDurationMs) {
+      return { valid: false, reason: 'Tốc độ ghi điểm vượt ngưỡng vật lý hợp lệ của trò chơi.' };
+    }
   }
 
   return {
     valid: true,
     verifiedScore: score,
     flaps,
-    durationMs: Math.max(100, Math.min(params.serverElapsedMs, clientDurationMs)),
+    durationMs: Math.max(100, Math.round(params.serverElapsedMs)),
   };
 }

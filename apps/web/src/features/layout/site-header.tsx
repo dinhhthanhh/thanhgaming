@@ -1,5 +1,6 @@
 import { Gamepad2, KeyRound, PlusCircle, UserCircle2 } from 'lucide-react';
 import Link from 'next/link';
+import { SoundToggleButton } from './sound-toggle-button';
 
 export function SiteHeader() {
   return (
@@ -38,6 +39,8 @@ export function SiteHeader() {
             <PlusCircle className="h-3.5 w-3.5" />
             <span>Tạo giải đấu</span>
           </Link>
+
+          <SoundToggleButton />
 
           <Link
             href="/auth"

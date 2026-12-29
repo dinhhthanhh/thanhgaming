@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -15,10 +16,13 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import {
+  AddBotRequestSchema,
   CreateRoomRequestSchema,
   JoinRoomRequestSchema,
   type JoinRoomResponse,
   ModerationActionRequestSchema,
+  type PublicRoomsListResponse,
+  PublicRoomsQuerySchema,
   type RoomMemberMutationResponse,
   type RoomMembersPageResponse,
   RoomMembersQuerySchema,
@@ -102,6 +106,17 @@ export class RoomsController {
     };
   }
 
+  @Get('public')
+  async listPublicRooms(
+    @Query() rawQuery: Record<string, unknown>,
+    @Req() req: RequestWithContext,
+  ): Promise<PublicRoomsListResponse> {
+    const requestId = getOrCreateRequestId(req);
+    const query = parseWithSchema(PublicRoomsQuerySchema, rawQuery ?? {});
+    const rooms = await this.roomsService.listPublicRooms(query);
+    return { data: rooms, meta: { requestId } };
+  }
+
   @Get(':roomId')
   async getRoom(
     @Param('roomId') roomId: string,
@@ -122,6 +137,33 @@ export class RoomsController {
     const viewer = await this.authService.resolveOptionalActor(req);
     const snapshot = await this.roomsService.getRoomSnapshot({ roomId }, viewer);
     return { data: snapshot, meta: { requestId } };
+  }
+
+  @Post(':roomId/bots')
+  @UseGuards(RequireAuthGuard)
+  async addBot(
+    @Param('roomId') roomId: string,
+    @CurrentActor() actor: AuthenticatedActor,
+    @Body() body: unknown,
+    @Req() req: RequestWithContext,
+  ): Promise<RoomMemberMutationResponse> {
+    const requestId = getOrCreateRequestId(req);
+    const input = parseWithSchema(AddBotRequestSchema, body ?? {});
+    const created = await this.roomsService.addBotMember(roomId, actor, input.displayName);
+    return { data: created, meta: { requestId } };
+  }
+
+  @Delete(':roomId/bots/:botPlayerId')
+  @UseGuards(RequireAuthGuard)
+  async removeBot(
+    @Param('roomId') roomId: string,
+    @Param('botPlayerId') botPlayerId: string,
+    @CurrentActor() actor: AuthenticatedActor,
+    @Req() req: RequestWithContext,
+  ) {
+    const requestId = getOrCreateRequestId(req);
+    const result = await this.roomsService.removeBotMember(roomId, botPlayerId, actor);
+    return { data: result, meta: { requestId } };
   }
 
   @Post(':roomId/seat')

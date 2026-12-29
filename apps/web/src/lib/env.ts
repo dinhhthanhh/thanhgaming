@@ -63,7 +63,10 @@ export function validateWebEnv(rawEnv: Record<string, string | undefined>): WebP
   const env = parsed.data;
   const rawApi =
     env.NEXT_PUBLIC_API_BASE_URL ?? env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
-  const rawSocket = env.NEXT_PUBLIC_WS_URL ?? env.NEXT_PUBLIC_SOCKET_URL ?? 'http://localhost:4000';
+  const rawSocket =
+    env.NEXT_PUBLIC_WS_URL ??
+    env.NEXT_PUBLIC_SOCKET_URL ??
+    rawApi.replace(/\/+$/, '').replace(/\/api\/v1$/, '');
   const publishableKey =
     env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   const isSupabaseConfigured =

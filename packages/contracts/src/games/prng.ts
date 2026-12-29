@@ -2,7 +2,7 @@
  * Deterministic 32-bit PRNG (Mulberry32) used across Elimination and Score Attack
  * modules so server verification and seeded boards reproduce identically.
  */
-export function hashSeedToUint32(seed: string): number {
+function hashSeedToUint32(seed: string): number {
   let h = 2166136261 >>> 0;
   for (let i = 0; i < seed.length; i += 1) {
     h ^= seed.charCodeAt(i);
@@ -19,4 +19,15 @@ export function createMulberry32(seed: string | number): () => number {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+export function shuffleInPlace<T>(items: T[], seed: string): T[] {
+  const rand = createMulberry32(seed);
+  for (let i = items.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = items[i]!;
+    items[i] = items[j]!;
+    items[j] = tmp;
+  }
+  return items;
 }

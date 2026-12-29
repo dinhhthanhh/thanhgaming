@@ -3,6 +3,7 @@ import { ArrowRight, Flame, KeyRound, PlusCircle, ShieldCheck, Trophy, Users } f
 import Link from 'next/link';
 import { ApiHealthPanel } from '@/features/landing/api-health-panel';
 import { ModeFirstExplorer } from '@/features/landing/mode-first-explorer';
+import { PublicRoomsBrowser } from '@/features/rooms/public-rooms-browser';
 import { getWebEnv } from '@/lib/env';
 
 export default function LandingShellPage() {
@@ -83,6 +84,9 @@ export default function LandingShellPage() {
             </div>
           </div>
         </section>
+
+        {/* Live Public Rooms Browser */}
+        <PublicRoomsBrowser />
 
         {/* 3 Play Modes Explorer */}
         <section id="mode-first" className="scroll-mt-24 space-y-5">

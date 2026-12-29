@@ -1,4 +1,5 @@
 export * from './common/enums.js';
+export * from './common/rules.contract.js';
 export * from './common/api-envelope.js';
 export * from './health/health.contract.js';
 export * from './catalog/mode-first.contract.js';

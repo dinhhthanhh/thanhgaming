@@ -14,23 +14,24 @@ This is a proposed catalog and implementation order, not a statement that all li
 
 | Game key | Display name | playMode | supportedFormats | Players per match/session | MVP priority |
 |---|---|---|---|---:|---|
-| `caro` | Cờ caro | `head_to_head` | `one_vs_one` | 2 | P0 — first match engine game |
-| `chess` | Cờ vua | `head_to_head` | `one_vs_one` | 2 | P1/P2 |
-| `xiangqi` | Cờ tướng | `head_to_head` | `one_vs_one` | 2 | P2 |
-| `uno` | UNO | `head_to_head` | `free_for_all` | 2–4 | P2 |
-| `ludo` | Cờ cá ngựa | `head_to_head` | `free_for_all` | 2–4 | P2 |
-| `monopoly` | Cờ tỷ phú | `head_to_head` | `free_for_all` | 2–6 | P2 |
-| `go` | Cờ vây | `head_to_head` | `one_vs_one` | 2 | P2 |
-| `hidden-chess` | Cờ úp | `head_to_head` | `one_vs_one` | 2 | P2 |
-| `battleship` | Bắn thuyền | `head_to_head` | `one_vs_one` | 2 | P1/P2 |
-| `sliding-puzzle` | Ghép hình / Xếp hình | `elimination` | `solo` | 1 per session | P0 |
-| `pikachu-matching` | Pikachu | `elimination` | `solo` | 1 per session | P0/P1 |
-| `sudoku` | Sudoku | `elimination` | `solo` | 1 per session | P1 |
-| `escape-room` | Escape | `elimination` | `solo` | 1 per session | P2 |
-| `water-sort` | Water Sort | `elimination` | `solo` | 1 per session | P1 |
-| `minesweeper` | Minesweeper | `elimination` | `solo` | 1 per session | P1 |
-| `flappy-bird` | Flappy Bird | `score_attack` | `solo` | 1 per session | P0 prototype |
-| `block-blast` | Block Blast | `score_attack` | `solo` | 1 per session | P1 |
+| `caro` | Cờ Caro 5 Ô | `head_to_head` | `one_vs_one` | 2 (bracket 4–16) | Published (v1.0.0) |
+| `co-ca-ngua` | Cờ Cá Ngựa | `head_to_head` | `free_for_all` | 2–4 | Published (v1.0.0) |
+| `uno` | Bài UNO Sắc Màu | `head_to_head` | `free_for_all` | 2–6 | Published (v1.0.0) |
+| `exploding-kittens` | Mèo Nổ Đấu Trí | `head_to_head` | `free_for_all` | 2–5 | Published (v1.0.0) |
+| `sliding-puzzle` | Xếp Hình Trượt Số | `elimination` | `solo` | 1–100 | Published (v1.0.0) |
+| `pikachu-matching` | Nối Hình Pikachu | `elimination` | `solo` | 1–100 | Published (v1.0.0) |
+| `flappy-bird` | Chim Bay Vượt Ống | `score_attack` | `solo` | 1–100 | Published (v1.0.0) |
+| `block-blast` | Xếp Gạch Nổ (Block Blast) | `score_attack` | `solo` | 1–100 | Published (v1.0.0) |
+| `chess` | Cờ vua | `head_to_head` | `one_vs_one` | 2 | Future (P2) |
+| `xiangqi` | Cờ tướng | `head_to_head` | `one_vs_one` | 2 | Future (P2) |
+| `monopoly` | Cờ tỷ phú | `head_to_head` | `free_for_all` | 2–6 | Future (P2) |
+| `go` | Cờ vây | `head_to_head` | `one_vs_one` | 2 | Future (P2) |
+| `hidden-chess` | Cờ úp | `head_to_head` | `one_vs_one` | 2 | Future (P2) |
+| `battleship` | Bắn thuyền | `head_to_head` | `one_vs_one` | 2 | Future (P2) |
+| `sudoku` | Sudoku | `elimination` | `solo` | 1 per session | Future (P2) |
+| `escape-room` | Escape | `elimination` | `solo` | 1 per session | Future (P2) |
+| `water-sort` | Water Sort | `elimination` | `solo` | 1 per session | Future (P2) |
+| `minesweeper` | Minesweeper | `elimination` | `solo` | 1 per session | Future (P2) |
 
 ## Manifest examples
 
@@ -93,3 +94,8 @@ The `maxPlayers: 100` values in the sample manifests are MVP planning values, no
 8. Pin the immutable game version in each tournament stage.
 
 **Naming note:** The request's “Water Soft” is interpreted as **Water Sort** (water-sorting puzzle).
+
+## M12 — Built-in Catalog Additions & Rule Upgrades
+
+- **`co-ca-ngua` (v1.0.0, upgraded):** Authentic 15×15 Vietnamese 4-color cross board (`red`, `blue`, `yellow`, `green`), 56 outer CCW cells, 4×6 numbered home ladders (`1..6`). Even 2-player rooms display all 4 colored stables and let players pick their color before rolling (`phase: 'choose_color'`). Enforces no-jumping blocking rule on the outer ring and home ladder, direct climb from entrance cell `55` into slot `d`, bonus turns on `1`/`6`/kick, and default 4 horses occupying slots `3..6` to win.
+- **`draw-and-guess` (v1.0.0, new):** 2–10 player turn-based drawing & guessing (`head_to_head` / `free_for_all`). Unlimited Vietnamese word supply combining curated pools, live Wikipedia random summary online cache (in-memory only, zero disk storage), and combinatorial procedural phrases (>20,000 combinations), plus optional custom words. Drawer picks Easy (`100đ`), Medium (`125đ`), or Hard (`150đ`) with rerolls; guessers earn speed-based points (+ rank bonus), diacritic-free matching, private close-guess notices (never leaked to public chat), and gradual capped hints (max 2–3 letters, never revealing the full word). Ephemeral canvas strokes relay in real time via Socket.IO RAM buffer (`match:draw:command` / `match:draw:sync`).

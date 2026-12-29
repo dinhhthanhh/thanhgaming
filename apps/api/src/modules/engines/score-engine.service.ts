@@ -2,6 +2,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import {
   type AdvancementRule,
   type ScoreAggregation,
+  verifyBlockBlastSubmission,
   verifyFlappyBirdSubmission,
 } from '@thanhgaming/contracts';
 import { DomainException } from '../../common/errors/domain.exception.js';
@@ -40,20 +41,52 @@ export class ScoreEngineService {
     readonly startedAt: Date;
     readonly serverReceivedAt: Date;
     readonly deadlineAt: Date | null;
+    readonly seed?: string;
+    readonly gameConfig?: unknown;
   }): {
     readonly verifiedScore: number;
     readonly flaps: number;
+    readonly movesCount: number | null;
     readonly durationMs: number;
   } {
     if (
       params.deadlineAt &&
-      params.serverReceivedAt.getTime() > params.deadlineAt.getTime() + 2_000
+      params.serverReceivedAt.getTime() > params.deadlineAt.getTime() + 2_500
     ) {
       throw new DomainException(
         'SUBMISSION_TOO_LATE',
         'Đã hết giờ ghi điểm cho vòng này.',
         HttpStatus.UNPROCESSABLE_ENTITY,
       );
+    }
+
+    const serverElapsedMs = Math.max(
+      100,
+      params.serverReceivedAt.getTime() - params.startedAt.getTime(),
+    );
+
+    if (params.gameKey === 'block-blast') {
+      const check = verifyBlockBlastSubmission({
+        seed: params.seed ?? 'default',
+        gameConfig: params.gameConfig,
+        rawSubmission: params.rawSubmission,
+        serverElapsedMs,
+      });
+
+      if (!check.valid) {
+        throw new DomainException(
+          'SUBMISSION_INVALID',
+          check.reason,
+          HttpStatus.UNPROCESSABLE_ENTITY,
+        );
+      }
+
+      return {
+        verifiedScore: check.verifiedScore,
+        flaps: 0,
+        movesCount: check.movesCount,
+        durationMs: check.durationMs,
+      };
     }
 
     if (params.gameKey !== 'flappy-bird') {
@@ -64,14 +97,10 @@ export class ScoreEngineService {
       );
     }
 
-    const serverElapsedMs = Math.max(
-      100,
-      params.serverReceivedAt.getTime() - params.startedAt.getTime(),
-    );
-
     const check = verifyFlappyBirdSubmission({
       rawSubmission: params.rawSubmission,
       serverElapsedMs,
+      gameConfig: params.gameConfig,
     });
 
     if (!check.valid) {
@@ -85,6 +114,7 @@ export class ScoreEngineService {
     return {
       verifiedScore: check.verifiedScore,
       flaps: check.flaps,
+      movesCount: null,
       durationMs: check.durationMs,
     };
   }

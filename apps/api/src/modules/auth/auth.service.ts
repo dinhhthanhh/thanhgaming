@@ -24,6 +24,10 @@ export function generateRandomUserName(): string {
   return `User${randomInt(1000, 10_000)}`;
 }
 
+export function isBotTokenHash(hash: string | null | undefined): boolean {
+  return Boolean(hash?.startsWith('bot:'));
+}
+
 function extractBearerToken(authorizationHeader: string | undefined): string | undefined {
   if (!authorizationHeader) {
     return undefined;
@@ -83,13 +87,18 @@ export class AuthService {
       );
     }
 
-    if (secretKey) {
+    // Never bypass email confirmation in production (prevents pre-account takeover via Google OAuth linking)
+    if (secretKey && this.envConfig.nodeEnv !== 'production') {
+      const adminHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        apikey: secretKey,
+      };
+      if (!secretKey.startsWith('sb_secret_')) {
+        adminHeaders['Authorization'] = `Bearer ${secretKey}`;
+      }
       const response = await fetch(`${supabaseUrl}/auth/v1/admin/users`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: secretKey,
-        },
+        headers: adminHeaders,
         body: JSON.stringify({
           email: input.email,
           password: input.password,
@@ -197,6 +206,7 @@ export class AuthService {
           displayName: playerRecord.displayName,
           avatarUrl: playerRecord.avatarUrl,
           isGuest: false,
+          isBot: false,
           platformRoles,
         },
       };
@@ -220,10 +230,10 @@ export class AuthService {
         authUserId: null,
         guestTokenHash: guestClaims.sessionTokenHash,
       },
-      select: { id: true, displayName: true, avatarUrl: true },
+      select: { id: true, displayName: true, avatarUrl: true, guestTokenHash: true },
     });
 
-    if (!guestPlayer) {
+    if (!guestPlayer || isBotTokenHash(guestPlayer.guestTokenHash)) {
       return null;
     }
 
@@ -235,6 +245,7 @@ export class AuthService {
         displayName: guestPlayer.displayName,
         avatarUrl: guestPlayer.avatarUrl,
         isGuest: true,
+        isBot: false,
         platformRoles: [],
       },
     };
@@ -280,6 +291,7 @@ export class AuthService {
         displayName: created.displayName,
         avatarUrl: created.avatarUrl,
         isGuest: true,
+        isBot: false,
         platformRoles: [],
       },
     };
@@ -303,6 +315,7 @@ export class AuthService {
       displayName: updated.displayName,
       avatarUrl: updated.avatarUrl,
       isGuest: updated.authUserId === null,
+      isBot: false,
       platformRoles: [...actor.platformRoles],
     };
   }
@@ -383,7 +396,9 @@ export class AuthService {
         if (
           !player ||
           (player.authUserId === null &&
-            (!player.guestTokenHash || player.guestTokenHash.startsWith('revoked:')))
+            (!player.guestTokenHash ||
+              player.guestTokenHash.startsWith('revoked:') ||
+              isBotTokenHash(player.guestTokenHash)))
         ) {
           throw new DomainException(
             'AUTH_TOKEN_INVALID',
@@ -406,6 +421,7 @@ export class AuthService {
             displayName: player.displayName,
             avatarUrl: player.avatarUrl,
             isGuest: player.authUserId === null,
+            isBot: false,
             platformRoles,
           },
         };
@@ -437,6 +453,7 @@ export class AuthService {
             displayName: guestPlayer.displayName,
             avatarUrl: guestPlayer.avatarUrl,
             isGuest: true,
+            isBot: false,
             platformRoles: [],
           },
         };
@@ -464,6 +481,7 @@ export class AuthService {
           displayName: playerRecord.displayName,
           avatarUrl: playerRecord.avatarUrl,
           isGuest: false,
+          isBot: false,
           platformRoles,
         },
       };
@@ -480,9 +498,9 @@ export class AuthService {
             authUserId: null,
             guestTokenHash: guestClaims.sessionTokenHash,
           },
-          select: { id: true, displayName: true, avatarUrl: true },
+          select: { id: true, displayName: true, avatarUrl: true, guestTokenHash: true },
         });
-        if (guestPlayer) {
+        if (guestPlayer && !isBotTokenHash(guestPlayer.guestTokenHash)) {
           return {
             authUserId: null,
             platformRoles: [],
@@ -491,6 +509,7 @@ export class AuthService {
               displayName: guestPlayer.displayName,
               avatarUrl: guestPlayer.avatarUrl,
               isGuest: true,
+              isBot: false,
               platformRoles: [],
             },
           };

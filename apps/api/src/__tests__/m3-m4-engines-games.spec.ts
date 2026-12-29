@@ -292,10 +292,28 @@ describe('M3 & M4 — Game Modules & Authoritative Engines', () => {
     expect(ranked[1]?.qualified).toBe(false);
   });
 
-  it('MatchEngine + Cờ Cá Ngựa (2-4 players): handles 3-player turn order, 6-bonus roll, horse kicking, and Home Goal victory', () => {
+  it('MatchEngine + Cờ Cá Ngựa (2-4 players): handles color selection, 3-player turn order, 6-bonus roll, blocking, and Home Goal victory', () => {
     const engine = new MatchEngineService();
     let state = engine.createInitialState('co-ca-ngua', { horsesPerPlayer: 1 }, 3);
     let ver = 0;
+
+    // All 3 players pick from the 4 colored stables before rolling starts
+    for (const [sideNo, color] of [
+      [1, 'red'],
+      [2, 'blue'],
+      [3, 'yellow'],
+    ] as const) {
+      const pick = engine.validateAndApplyAction({
+        gameKey: 'co-ca-ngua',
+        currentState: state,
+        currentStateVersion: ver,
+        expectedStateVersion: ver,
+        actorSideNo: sideNo,
+        action: { type: 'choose_color', color },
+      });
+      state = pick.nextState;
+      ver = pick.nextStateVersion;
+    }
 
     // Side 1 rolls a 2 (cannot deploy from stable) -> auto passes turn to Side 2!
     const r1 = engine.validateAndApplyAction({
@@ -311,7 +329,7 @@ describe('M3 & M4 — Game Modules & Authoritative Engines', () => {
     state = r1.nextState;
     ver = r1.nextStateVersion;
 
-    // Side 2 rolls a 6 -> deploys horse #0 to startOffset(7) AND gets bonus turn!
+    // Side 2 rolls a 6 -> deploys horse #0 to spawn gate (progress 0, blue offset 14) AND gets bonus turn!
     const r2 = engine.validateAndApplyAction({
       gameKey: 'co-ca-ngua',
       currentState: state,
@@ -336,26 +354,22 @@ describe('M3 & M4 — Game Modules & Authoritative Engines', () => {
     state = m2.nextState;
     ver = m2.nextStateVersion;
 
-    // Advance Side 2 all the way into Home Goal (progress 28) -> wins!
-    const stepsToGoal = [6, 5, 5, 5, 5, 2]; // 0 + 6 + 5 + 5 + 5 + 5 + 2 = 28 (Home Goal!)
+    // Advance Side 2 around 56-cell track to entrance (55) then roll 6 straight into slot 6 (61) -> wins!
+    const stepsToGoal = [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6]; // 11*5 = 55 (entrance), +6 -> 61 (slot 6 win!)
     for (let i = 0; i < stepsToGoal.length; i += 1) {
       const dice = stepsToGoal[i]!;
-      const active = (state as { activeSide: number }).activeSide;
-      if (active !== 2) {
-        // Other sides roll 2 in stable and auto-pass back around to Side 2
-        while ((state as { activeSide: number }).activeSide !== 2) {
-          const passTurn = engine.validateAndApplyAction({
-            gameKey: 'co-ca-ngua',
-            currentState: state,
-            currentStateVersion: ver,
-            expectedStateVersion: ver,
-            actorSideNo: (state as { activeSide: number }).activeSide,
-            action: { type: 'roll_dice' },
-            forcedDiceForTest: 2,
-          });
-          state = passTurn.nextState;
-          ver = passTurn.nextStateVersion;
-        }
+      while ((state as { activeSide: number }).activeSide !== 2) {
+        const passTurn = engine.validateAndApplyAction({
+          gameKey: 'co-ca-ngua',
+          currentState: state,
+          currentStateVersion: ver,
+          expectedStateVersion: ver,
+          actorSideNo: (state as { activeSide: number }).activeSide,
+          action: { type: 'roll_dice' },
+          forcedDiceForTest: 2,
+        });
+        state = passTurn.nextState;
+        ver = passTurn.nextStateVersion;
       }
 
       const rollRes = engine.validateAndApplyAction({

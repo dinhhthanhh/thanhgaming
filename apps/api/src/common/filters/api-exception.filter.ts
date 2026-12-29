@@ -41,6 +41,22 @@ interface BodyParserLikeError {
   readonly type?: string;
 }
 
+const PRISMA_CONNECTIVITY_ERROR_CODES = new Set(['P1001', 'P1002', 'P1008', 'P1017']);
+
+function isDatabaseConnectivityError(exception: unknown): boolean {
+  if (!(exception instanceof Error)) {
+    return false;
+  }
+  if (exception.name === 'PrismaClientInitializationError') {
+    return true;
+  }
+  const code = (exception as { readonly code?: unknown }).code;
+  if (typeof code === 'string' && PRISMA_CONNECTIVITY_ERROR_CODES.has(code)) {
+    return true;
+  }
+  return exception.message.includes("Can't reach database server");
+}
+
 @Catch()
 export class ApiExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(ApiExceptionFilter.name);
@@ -119,6 +135,27 @@ export class ApiExceptionFilter implements ExceptionFilter {
         } satisfies ApiErrorEnvelope);
         return;
       }
+    }
+
+    if (isDatabaseConnectivityError(exception)) {
+      this.logger.error(
+        JSON.stringify({
+          event: 'database_unavailable',
+          requestId,
+          method: request.method,
+          path: request.originalUrl,
+          errorName: exception instanceof Error ? exception.name : 'DatabaseError',
+        }),
+      );
+      response.status(HttpStatus.SERVICE_UNAVAILABLE).json({
+        error: {
+          code: 'SERVICE_UNAVAILABLE',
+          message:
+            'Chưa kết nối được cơ sở dữ liệu (PostgreSQL/Supabase). Vui lòng kiểm tra cấu hình hoặc thử lại sau giây lát.',
+          requestId,
+        },
+      } satisfies ApiErrorEnvelope);
+      return;
     }
 
     this.logger.error(

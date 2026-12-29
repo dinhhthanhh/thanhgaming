@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { createMulberry32 } from './prng.js';
+import { shuffleInPlace } from './prng.js';
 
 export const PikachuConfigSchema = z.object({
   rows: z.number().int().min(4).max(8).default(6),
@@ -168,11 +168,11 @@ export function findPikachuPath(
   return null;
 }
 
-export function hasAnyValidPikachuPair(
+export function findFirstValidPikachuPair(
   cells: readonly number[],
   rows: number,
   cols: number,
-): boolean {
+): readonly [PikachuPoint, PikachuPoint] | null {
   const total = rows * cols;
   for (let i = 0; i < total; i += 1) {
     const v1 = cells[i] ?? 0;
@@ -182,11 +182,19 @@ export function hasAnyValidPikachuPair(
       if (cells[j] !== v1) continue;
       const p2 = { r: Math.floor(j / cols), c: j % cols };
       if (findPikachuPath(cells, rows, cols, p1, p2) !== null) {
-        return true;
+        return [p1, p2];
       }
     }
   }
-  return false;
+  return null;
+}
+
+export function hasAnyValidPikachuPair(
+  cells: readonly number[],
+  rows: number,
+  cols: number,
+): boolean {
+  return findFirstValidPikachuPair(cells, rows, cols) !== null;
 }
 
 export function reshufflePikachuRemaining(
@@ -194,7 +202,6 @@ export function reshufflePikachuRemaining(
   seed: string,
   shuffleIndex: number,
 ): number[] {
-  const rand = createMulberry32(`${seed}:shuffle:${shuffleIndex}`);
   const nonZeroIndices: number[] = [];
   const values: number[] = [];
   for (let i = 0; i < cells.length; i += 1) {
@@ -204,12 +211,7 @@ export function reshufflePikachuRemaining(
       values.push(val);
     }
   }
-  for (let i = values.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(rand() * (i + 1));
-    const tmp = values[i]!;
-    values[i] = values[j]!;
-    values[j] = tmp;
-  }
+  shuffleInPlace(values, `${seed}:shuffle:${shuffleIndex}`);
   const next = [...cells];
   for (let k = 0; k < nonZeroIndices.length; k += 1) {
     next[nonZeroIndices[k]!] = values[k]!;
@@ -236,13 +238,7 @@ export function createPikachuBoard(
     pool.push(icon, icon);
   }
 
-  const rand = createMulberry32(seed);
-  for (let i = pool.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(rand() * (i + 1));
-    const tmp = pool[i]!;
-    pool[i] = pool[j]!;
-    pool[j] = tmp;
-  }
+  shuffleInPlace(pool, seed);
 
   let cells = pool;
   for (let attempt = 0; attempt < 5 && !hasAnyValidPikachuPair(cells, rows, cols); attempt += 1) {

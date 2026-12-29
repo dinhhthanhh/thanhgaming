@@ -61,6 +61,7 @@ interface MemoryRoom {
   maxPlayers: number;
   allowGuests: boolean;
   allowSpectators: boolean;
+  settings?: unknown;
   expiresAt?: Date | null;
   createdAt: Date;
   closedAt: Date | null;
@@ -173,11 +174,13 @@ interface MemoryGameSession {
   matchId: string | null;
   gameVersionId: string;
   publicSeed: unknown;
+  privateContext: Record<string, unknown>;
   publicConfig: Record<string, unknown>;
   status: string;
   authoritativeState: unknown;
   stateVersion: number;
   turnStageParticipantId: string | null;
+  turnDeadlineAt: Date | null;
   startedAt: Date | null;
   deadlineAt: Date | null;
   submittedAt: Date | null;
@@ -401,6 +404,9 @@ export class InMemoryPrismaStore {
             return true;
           });
         },
+        delete: async ({ where }: { where: { id: string } }) => {
+          this.players.delete(where.id);
+        },
         deleteMany: async () => ({ count: 0 }),
       },
       gameVersion: {
@@ -468,18 +474,81 @@ export class InMemoryPrismaStore {
           }
           return found;
         },
+        findMany: async ({
+          where,
+          take,
+        }: {
+          where: {
+            visibility?: RoomVisibility;
+            status?: { in: RoomStatus[] };
+            playMode?: PlayMode;
+            OR?: { expiresAt?: null | { gt: Date } }[];
+          };
+          take?: number;
+        }) => {
+          const filtered = Array.from(this.rooms.values())
+            .filter((r) => {
+              if (where.visibility && r.visibility !== where.visibility) return false;
+              if (where.status?.in && !where.status.in.includes(r.status)) return false;
+              if (where.playMode && r.playMode !== where.playMode) return false;
+              if (where.OR) {
+                const ok = where.OR.some((clause) => {
+                  if (clause.expiresAt === null) return !r.expiresAt;
+                  if (clause.expiresAt && 'gt' in clause.expiresAt) {
+                    return Boolean(
+                      r.expiresAt && r.expiresAt.getTime() > clause.expiresAt.gt.getTime(),
+                    );
+                  }
+                  return false;
+                });
+                if (!ok) return false;
+              }
+              return true;
+            })
+            .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+          const sliced = take !== undefined ? filtered.slice(0, take) : filtered;
+          return sliced.map((r) => {
+            const owner = this.players.get(r.ownerPlayerId) ?? { displayName: 'Chủ phòng' };
+            const members = Array.from(this.roomMembers.values()).filter(
+              (m) =>
+                m.roomId === r.id &&
+                m.status === 'active' &&
+                m.role !== 'spectator' &&
+                m.role !== 'referee',
+            );
+            const tRow = Array.from(this.tournaments.values()).find((t) => t.roomId === r.id);
+            const stages = tRow
+              ? Array.from(this.stages.values())
+                  .filter((s) => s.tournamentId === tRow.id)
+                  .sort((a, b) => a.stageNumber - b.stageNumber)
+                  .slice(0, 1)
+                  .map((s) => ({
+                    ...s,
+                    gameVersion: this.gameVersions.find((gv) => gv.id === s.gameVersionId)!,
+                  }))
+              : [];
+            return {
+              ...r,
+              owner,
+              members,
+              tournament: tRow ? { ...tRow, stages } : null,
+              _count: { members: members.length },
+            };
+          });
+        },
         update: async ({
           where,
           data,
         }: {
           where: { id: string };
-          data: { status?: RoomStatus; closedAt?: Date; expiresAt?: Date };
+          data: { status?: RoomStatus; closedAt?: Date; expiresAt?: Date; settings?: unknown };
         }) => {
           const r = this.rooms.get(where.id);
           if (!r) throw new Error('Room not found');
           if (data.status !== undefined) r.status = data.status;
           if (data.closedAt !== undefined) r.closedAt = data.closedAt;
           if (data.expiresAt !== undefined) r.expiresAt = data.expiresAt;
+          if (data.settings !== undefined) r.settings = data.settings;
           return r;
         },
         delete: async ({ where }: { where: { id: string } }) => {
@@ -540,15 +609,20 @@ export class InMemoryPrismaStore {
         count: async ({
           where,
         }: {
-          where: { roomId: string; status: RoomMemberStatus; role: { not: RoomMemberRole } };
+          where: {
+            roomId: string;
+            status: RoomMemberStatus;
+            role: { not?: RoomMemberRole; notIn?: RoomMemberRole[] };
+          };
         }) => {
           let total = 0;
           for (const m of this.roomMembers.values()) {
-            if (
-              m.roomId === where.roomId &&
-              m.status === where.status &&
-              m.role !== where.role.not
-            ) {
+            const roleOk = where.role.notIn
+              ? !where.role.notIn.includes(m.role)
+              : where.role.not
+                ? m.role !== where.role.not
+                : true;
+            if (m.roomId === where.roomId && m.status === where.status && roleOk) {
               total += 1;
             }
           }
@@ -561,16 +635,16 @@ export class InMemoryPrismaStore {
           where: {
             roomId: string;
             status: RoomMemberStatus;
-            role?: { not: RoomMemberRole };
+            role?: { not?: RoomMemberRole; notIn?: RoomMemberRole[] };
           };
           take?: number;
         }) => {
-          const filtered = Array.from(this.roomMembers.values()).filter(
-            (m) =>
-              m.roomId === where.roomId &&
-              m.status === where.status &&
-              (!where.role || m.role !== where.role.not),
-          );
+          const filtered = Array.from(this.roomMembers.values()).filter((m) => {
+            if (m.roomId !== where.roomId || m.status !== where.status) return false;
+            if (where.role?.notIn) return !where.role.notIn.includes(m.role);
+            if (where.role?.not) return m.role !== where.role.not;
+            return true;
+          });
           const sliced = take !== undefined ? filtered.slice(0, take) : filtered;
           return sliced.map((m) => ({
             ...m,
@@ -596,6 +670,9 @@ export class InMemoryPrismaStore {
           if (data.isReady !== undefined) m.isReady = data.isReady;
           if (data.leftAt !== undefined) m.leftAt = data.leftAt;
           return m;
+        },
+        delete: async ({ where }: { where: { id: string } }) => {
+          this.roomMembers.delete(where.id);
         },
       },
       tournament: {
@@ -759,6 +836,41 @@ export class InMemoryPrismaStore {
             }
           }
           return { count: 1 };
+        },
+        findMany: async ({
+          where,
+          take,
+        }: {
+          where: {
+            status?: StageStatus;
+            playMode?: { not: PlayMode };
+            deadlineAt?: { lte: Date };
+          };
+          take?: number;
+        }) => {
+          const filtered = Array.from(this.stages.values()).filter((s) => {
+            if (where.status && s.status !== where.status) return false;
+            if (where.playMode?.not && s.playMode === where.playMode.not) return false;
+            if (
+              where.deadlineAt?.lte &&
+              (!s.deadlineAt || s.deadlineAt.getTime() > where.deadlineAt.lte.getTime())
+            ) {
+              return false;
+            }
+            return true;
+          });
+          const sliced = take !== undefined ? filtered.slice(0, take) : filtered;
+          return sliced.map((s) => {
+            const tournament = this.tournaments.get(s.tournamentId)!;
+            const room = this.rooms.get(tournament.roomId)!;
+            return {
+              ...s,
+              tournament: {
+                ...tournament,
+                room,
+              },
+            };
+          });
         },
       },
       tournamentParticipant: {
@@ -1045,11 +1157,13 @@ export class InMemoryPrismaStore {
             matchId?: string | null;
             gameVersionId: string;
             publicSeed?: unknown;
+            privateContext?: Record<string, unknown>;
             publicConfig: Record<string, unknown>;
             status: string;
             authoritativeState?: unknown;
             stateVersion?: number;
             turnStageParticipantId?: string | null;
+            turnDeadlineAt?: Date | null;
             startedAt?: Date | null;
             deadlineAt?: Date | null;
           };
@@ -1062,11 +1176,13 @@ export class InMemoryPrismaStore {
             matchId: data.matchId ?? null,
             gameVersionId: data.gameVersionId,
             publicSeed: data.publicSeed ?? null,
+            privateContext: data.privateContext ?? {},
             publicConfig: data.publicConfig,
             status: data.status,
             authoritativeState: data.authoritativeState ?? null,
             stateVersion: data.stateVersion ?? 0,
             turnStageParticipantId: data.turnStageParticipantId ?? null,
+            turnDeadlineAt: data.turnDeadlineAt ?? null,
             startedAt: data.startedAt ?? null,
             deadlineAt: data.deadlineAt ?? null,
             submittedAt: null,
@@ -1100,6 +1216,52 @@ export class InMemoryPrismaStore {
           const sess = this.sessions.get(where.id)!;
           Object.assign(sess, data);
           return sess;
+        },
+        updateMany: async ({
+          where,
+          data,
+        }: {
+          where: { id: string; stateVersion?: number };
+          data: Partial<MemoryGameSession>;
+        }) => {
+          const sess = this.sessions.get(where.id);
+          if (!sess) return { count: 0 };
+          if (where.stateVersion !== undefined && sess.stateVersion !== where.stateVersion) {
+            return { count: 0 };
+          }
+          Object.assign(sess, data);
+          return { count: 1 };
+        },
+        findMany: async ({
+          where,
+          take,
+        }: {
+          where: {
+            scope?: MemoryGameSession['scope'];
+            status?: string;
+            turnDeadlineAt?: { lte: Date };
+          };
+          take?: number;
+        }) => {
+          const filtered = Array.from(this.sessions.values()).filter((s) => {
+            if (where.scope && s.scope !== where.scope) return false;
+            if (where.status && s.status !== where.status) return false;
+            if (
+              where.turnDeadlineAt?.lte &&
+              (!s.turnDeadlineAt || s.turnDeadlineAt.getTime() > where.turnDeadlineAt.lte.getTime())
+            ) {
+              return false;
+            }
+            return true;
+          });
+          const sliced = take !== undefined ? filtered.slice(0, take) : filtered;
+          return sliced.map((s) => {
+            const match = s.matchId ? this.matches.get(s.matchId) : null;
+            return {
+              ...s,
+              match: match ? this.hydrateMatch(match) : null,
+            };
+          });
         },
         deleteMany: async ({ where }: { where: { stageId: { in: string[] } } }) => {
           for (const [id, sess] of this.sessions.entries()) {
@@ -1237,6 +1399,37 @@ export class InMemoryPrismaStore {
           if (data.validatedAt !== undefined) att.validatedAt = data.validatedAt;
           return att;
         },
+        updateMany: async ({
+          where,
+          data,
+        }: {
+          where: { id: string; status?: MemoryGameAttempt['status'] };
+          data: {
+            status?: MemoryGameAttempt['status'];
+            rawSubmission?: unknown;
+            validatedResult?: unknown;
+            normalizedMetrics?: unknown;
+            score?: number;
+            elapsedMs?: number;
+            submittedAt?: Date;
+            serverReceivedAt?: Date;
+            validatedAt?: Date;
+          };
+        }) => {
+          const att = this.attempts.get(where.id);
+          if (!att) return { count: 0 };
+          if (where.status && att.status !== where.status) return { count: 0 };
+          if (data.status !== undefined) att.status = data.status;
+          if (data.rawSubmission !== undefined) att.rawSubmission = data.rawSubmission;
+          if (data.validatedResult !== undefined) att.validatedResult = data.validatedResult;
+          if (data.normalizedMetrics !== undefined) att.normalizedMetrics = data.normalizedMetrics;
+          if (data.score !== undefined) att.score = new Prisma.Decimal(data.score);
+          if (data.elapsedMs !== undefined) att.elapsedMs = data.elapsedMs;
+          if (data.submittedAt !== undefined) att.submittedAt = data.submittedAt;
+          if (data.serverReceivedAt !== undefined) att.serverReceivedAt = data.serverReceivedAt;
+          if (data.validatedAt !== undefined) att.validatedAt = data.validatedAt;
+          return { count: 1 };
+        },
       },
       stageResult: {
         upsert: async ({
@@ -1372,6 +1565,7 @@ export class InMemoryPrismaStore {
             max_players: r.maxPlayers,
             allow_guests: r.allowGuests,
             allow_spectators: r.allowSpectators,
+            settings: r.settings,
             created_at: r.createdAt,
           },
         ];

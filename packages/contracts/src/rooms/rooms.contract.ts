@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AdvancementRuleSchema, ScoreAggregationSchema } from '../common/rules.contract.js';
 import {
   DisplayNameSchema,
   PlayerIdentitySchema,
@@ -9,6 +10,7 @@ import {
   createPaginatedEnvelopeSchema,
 } from '../common/api-envelope.js';
 import {
+  ParticipantFormatSchema,
   PlayModeSchema,
   RoomMemberRoleSchema,
   RoomMemberStatusSchema,
@@ -30,6 +32,18 @@ export const OptionalDisplayNameSchema = z
   .optional()
   .transform((val) => (val && val.length > 0 ? val : undefined))
   .pipe(DisplayNameSchema.optional());
+
+export const InitialRoomStageInputSchema = z.object({
+  name: z.string().trim().min(1, 'Tên vòng đấu không được để trống.').max(160),
+  gameVersionId: z.string().uuid(),
+  participantFormat: ParticipantFormatSchema,
+  durationSeconds: z.coerce.number().int().min(30).max(1800).default(180),
+  maxAttempts: z.coerce.number().int().min(1).max(10).default(1),
+  gameConfig: z.record(z.string(), z.unknown()).default({}),
+  advancementRule: AdvancementRuleSchema.optional(),
+  scoreAggregation: ScoreAggregationSchema.optional(),
+});
+export type InitialRoomStageInput = z.infer<typeof InitialRoomStageInputSchema>;
 
 export const CreateRoomRequestSchema = z.object({
   playMode: PlayModeSchema,
@@ -60,6 +74,9 @@ export const CreateRoomRequestSchema = z.object({
   maxPlayers: z.coerce.number().int().min(1).max(10_000).default(100),
   allowGuests: z.boolean().default(true),
   allowSpectators: z.boolean().default(true),
+  isBracket: z.boolean().default(false),
+  turnDurationSeconds: z.coerce.number().int().min(10).max(90).default(25),
+  initialStages: z.array(InitialRoomStageInputSchema).max(10).optional(),
 });
 export type CreateRoomRequest = z.infer<typeof CreateRoomRequestSchema>;
 
@@ -79,6 +96,11 @@ export const SwitchSeatRequestSchema = z.object({
   seat: z.enum(['player', 'spectator']),
 });
 export type SwitchSeatRequest = z.infer<typeof SwitchSeatRequestSchema>;
+
+export const AddBotRequestSchema = z.object({
+  displayName: OptionalDisplayNameSchema,
+});
+export type AddBotRequest = z.infer<typeof AddBotRequestSchema>;
 
 export const AssignableRoomRoleSchema = z.enum(['co_host', 'referee', 'player', 'spectator']);
 export type AssignableRoomRole = z.infer<typeof AssignableRoomRoleSchema>;
@@ -104,6 +126,14 @@ export const RoomMembersQuerySchema = z.object({
 });
 export type RoomMembersQuery = z.infer<typeof RoomMembersQuerySchema>;
 
+export const RoomSeriesScoreEntrySchema = z.object({
+  playerId: z.string().uuid(),
+  displayName: z.string(),
+  wins: z.number().int().nonnegative(),
+  gamesPlayed: z.number().int().nonnegative(),
+});
+export type RoomSeriesScoreEntry = z.infer<typeof RoomSeriesScoreEntrySchema>;
+
 export const RoomSummarySchema = z.object({
   id: z.string().uuid(),
   roomCode: z.string(),
@@ -117,6 +147,9 @@ export const RoomSummarySchema = z.object({
   activePlayers: z.number().int().nonnegative(),
   allowGuests: z.boolean(),
   allowSpectators: z.boolean(),
+  isBracket: z.boolean().default(false),
+  turnDurationSeconds: z.number().int().default(25),
+  seriesScores: z.array(RoomSeriesScoreEntrySchema).default([]),
   ownerPlayerId: z.string().uuid(),
   tournamentId: z.string().uuid().nullable(),
   viewerRole: RoomMemberRoleSchema.nullable(),
@@ -130,12 +163,42 @@ export const RoomMemberPublicSchema = z.object({
   displayName: z.string(),
   avatarUrl: z.string().url().nullable(),
   isGuest: z.boolean(),
+  isBot: z.boolean().default(false),
   role: RoomMemberRoleSchema,
   status: RoomMemberStatusSchema,
   isReady: z.boolean(),
   joinedAt: z.string().datetime(),
 });
 export type RoomMemberPublic = z.infer<typeof RoomMemberPublicSchema>;
+
+export const PublicRoomsQuerySchema = z.object({
+  playMode: PlayModeSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
+export type PublicRoomsQuery = z.infer<typeof PublicRoomsQuerySchema>;
+
+export const PublicRoomListItemSchema = z.object({
+  id: z.string().uuid(),
+  roomCode: z.string(),
+  name: z.string(),
+  playMode: PlayModeSchema,
+  participantFormat: ParticipantFormatSchema.nullable(),
+  gameKey: z.string().nullable(),
+  gameName: z.string().nullable(),
+  status: z.enum(['waiting', 'running']),
+  hasPassword: z.boolean(),
+  activePlayers: z.number().int().nonnegative(),
+  maxPlayers: z.number().int().positive(),
+  allowSpectators: z.boolean(),
+  hostDisplayName: z.string(),
+  createdAt: z.string().datetime(),
+});
+export type PublicRoomListItem = z.infer<typeof PublicRoomListItemSchema>;
+
+export const PublicRoomsListResponseSchema = createApiSuccessEnvelopeSchema(
+  z.array(PublicRoomListItemSchema),
+);
+export type PublicRoomsListResponse = z.infer<typeof PublicRoomsListResponseSchema>;
 
 export const RoomResponseSchema = createApiSuccessEnvelopeSchema(RoomSummarySchema);
 export type RoomResponse = z.infer<typeof RoomResponseSchema>;

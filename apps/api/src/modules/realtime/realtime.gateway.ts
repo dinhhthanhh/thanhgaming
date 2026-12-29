@@ -10,10 +10,15 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import {
+  MatchDrawCommandPayloadSchema,
+  MatchDrawSyncPayloadSchema,
+  type MatchDrawSyncResponse,
   type MatchView,
   PlayerReadySetPayloadSchema,
   PresencePingPayloadSchema,
   type RoomMemberPublic,
+  type RoomReactionEvent,
+  RoomReactionPayloadSchema,
   type RoomSnapshot,
   RoomSubscribePayloadSchema,
   RoomUnsubscribePayloadSchema,
@@ -29,7 +34,7 @@ import { RoomsModule } from '../rooms/rooms.module.js';
 import { RoomsService } from '../rooms/rooms.service.js';
 import { TournamentsModule } from '../tournaments/tournaments.module.js';
 import { TournamentsService } from '../tournaments/tournaments.service.js';
-import { RealtimeEventsBus, toRoomChannel } from './realtime-bus.service.js';
+import { RealtimeEventsBus, toPlayerChannel, toRoomChannel } from './realtime-bus.service.js';
 
 interface SocketState {
   actor?: AuthenticatedActor;
@@ -147,8 +152,21 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayDisconnect {
         actor,
       );
 
+      const isAdmin =
+        actor.platformRoles.includes('admin') || actor.platformRoles.includes('super_admin');
+      if (snapshot.room.viewerRole === null && !isAdmin) {
+        throw new DomainException(
+          'ROLE_FORBIDDEN',
+          'Bạn cần vào phòng trước khi kết nối trực tiếp.',
+          403,
+        );
+      }
+
       const roomId = snapshot.room.id;
-      await client.join(toRoomChannel(roomId));
+      await Promise.all([
+        client.join(toRoomChannel(roomId)),
+        client.join(toPlayerChannel(actor.player.id)),
+      ]);
       const presence = this.realtimeBus.trackRoomJoin(roomId, actor.player.id, client.id);
 
       const updatedSnapshot: RoomSnapshot = {
@@ -165,7 +183,6 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayDisconnect {
         });
       }
 
-      client.emit('room:snapshot', updatedSnapshot);
       return { ok: true, data: updatedSnapshot };
     } catch (err) {
       const ackErr = formatSocketError(err);
@@ -186,6 +203,9 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayDisconnect {
       const input = parseWithSchema(RoomUnsubscribePayloadSchema, rawBody ?? {});
       await client.leave(toRoomChannel(input.roomId));
       const presence = this.realtimeBus.trackRoomLeave(input.roomId, actor.player.id, client.id);
+      if (!this.realtimeBus.hasRoomsForSocket(client.id)) {
+        await client.leave(toPlayerChannel(actor.player.id));
+      }
       if (presence.becameOffline) {
         this.realtimeBus.emitToRoom(input.roomId, 'room:presence', {
           roomId: input.roomId,
@@ -206,9 +226,9 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayDisconnect {
     @MessageBody() rawBody: unknown,
   ): SocketAck<{ readonly serverNow: string }> {
     try {
-      const actor = this.guardSocketActor(client);
+      this.guardSocketActor(client);
       parseWithSchema(PresencePingPayloadSchema, rawBody ?? {});
-      const serverNow = this.realtimeBus.touchPresence(actor.player.id);
+      const serverNow = this.realtimeBus.touchPresence();
       return { ok: true, data: { serverNow } };
     } catch (err) {
       return formatSocketError(err);
@@ -231,6 +251,94 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayDisconnect {
         client.emit('room:error', ackErr.error);
       }
       return ackErr;
+    }
+  }
+
+  @SubscribeMessage('room:reaction')
+  async onRoomReaction(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawBody: unknown,
+  ): Promise<SocketAck<RoomReactionEvent>> {
+    try {
+      const actor = this.guardSocketActor(client);
+      const input = parseWithSchema(RoomReactionPayloadSchema, rawBody ?? {});
+      this.rateLimiter.consumeOrThrow(
+        `ws:react:${actor.player.id}`,
+        3,
+        6_000,
+        'Bạn thả biểu cảm hơi nhanh rồi, nghỉ vài giây nhé!',
+      );
+      await this.roomsService.assertActiveRoomMember(input.roomId, actor.player.id);
+
+      const event: RoomReactionEvent = {
+        id: randomUUID(),
+        roomId: input.roomId,
+        playerId: actor.player.id,
+        displayName: actor.player.displayName,
+        code: input.code,
+        sentAt: new Date().toISOString(),
+      };
+      this.realtimeBus.emitToRoom(input.roomId, 'room:reaction', event);
+      return { ok: true, data: event };
+    } catch (err) {
+      return formatSocketError(err);
+    }
+  }
+
+  @SubscribeMessage('match:draw:command')
+  async onMatchDrawCommand(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawBody: unknown,
+  ): Promise<SocketAck<{ readonly ok: true }>> {
+    try {
+      const actor = client.data.actor;
+      if (!actor) {
+        throw new DomainException('AUTH_REQUIRED', 'Kết nối chưa được xác thực.', 401);
+      }
+      this.rateLimiter.consumeOrThrow(
+        `ws:draw:${actor.player.id}`,
+        80,
+        10_000,
+        'Bạn vẽ hơi nhanh, thử lại sau một chút nhé!',
+      );
+      const input = parseWithSchema(MatchDrawCommandPayloadSchema, rawBody ?? {});
+      const roomId = await this.tournamentsService.assertCanDrawInMatch(
+        input.matchId,
+        actor.player.id,
+        input.turnIndex,
+      );
+      this.realtimeBus.appendDrawCommand(input.matchId, input.turnIndex, input.command);
+      client.to(toRoomChannel(roomId)).emit('match:draw:command', {
+        matchId: input.matchId,
+        turnIndex: input.turnIndex,
+        command: input.command,
+      });
+      return { ok: true, data: { ok: true } };
+    } catch (err) {
+      return formatSocketError(err);
+    }
+  }
+
+  @SubscribeMessage('match:draw:sync')
+  async onMatchDrawSync(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawBody: unknown,
+  ): Promise<SocketAck<MatchDrawSyncResponse>> {
+    try {
+      const actor = this.guardSocketActor(client);
+      const input = parseWithSchema(MatchDrawSyncPayloadSchema, rawBody ?? {});
+      await this.tournamentsService.getDrawCanvasAccess(input.matchId, actor);
+      const canvas = this.realtimeBus.getDrawCanvas(input.matchId);
+      return {
+        ok: true,
+        data: {
+          matchId: input.matchId,
+          turnIndex: canvas.turnIndex,
+          commands: canvas.commands,
+        },
+      };
+    } catch (err) {
+      return formatSocketError(err);
     }
   }
 

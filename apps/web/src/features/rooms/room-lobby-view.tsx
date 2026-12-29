@@ -12,6 +12,7 @@ import type {
 import {
   AlertCircle,
   Ban,
+  Bot,
   Check,
   CheckCircle2,
   Copy,
@@ -25,6 +26,7 @@ import {
   PowerOff,
   RefreshCw,
   Shield,
+  Trophy,
   UserMinus,
   Users,
   Wifi,
@@ -34,9 +36,11 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Socket } from 'socket.io-client';
+import { QuickReactionsBar } from '@/features/rooms/quick-reactions-bar';
 import { TournamentArena } from '@/features/tournament/tournament-arena';
 import {
   ApiClientError,
+  addRoomBot,
   banRoomMember,
   closeRoom,
   fetchMe,
@@ -44,6 +48,7 @@ import {
   joinRoom,
   kickRoomMember,
   leaveRoom,
+  removeRoomBot,
   setRoomReadyHttp,
   switchRoomSeat,
   updateRoomMemberRole,
@@ -54,6 +59,7 @@ import {
   ROOM_STATUS_LABELS,
   ROOM_VISIBILITY_LABELS,
 } from '@/lib/labels';
+import { recordServerNow } from '@/lib/server-clock';
 import { createAuthenticatedRoomSocket } from '@/lib/socket-client';
 
 interface RoomLobbyViewProps {
@@ -78,7 +84,7 @@ function applyMemberUpdateToSnapshot(
     ? prev.members.map((m) => (m.playerId === member.playerId ? member : m))
     : [...prev.members, member];
   const activeCount = nextMembers.filter(
-    (m) => m.status === 'active' && m.role !== 'spectator',
+    (m) => m.status === 'active' && m.role !== 'spectator' && m.role !== 'referee',
   ).length;
   const nextViewerRole = member.playerId === viewerId ? member.role : prev.room.viewerRole;
   return {
@@ -99,7 +105,7 @@ function removeMemberFromSnapshot(
   if (!prev) return prev;
   const nextMembers = prev.members.filter((m) => m.playerId !== playerId);
   const activeCount = nextMembers.filter(
-    (m) => m.status === 'active' && m.role !== 'spectator',
+    (m) => m.status === 'active' && m.role !== 'spectator' && m.role !== 'referee',
   ).length;
   return {
     ...prev,
@@ -123,8 +129,19 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
   const [viewer, setViewer] = useState<PlayerIdentity | null>(null);
   const [socketState, setSocketState] = useState<'idle' | 'connected' | 'reconnecting'>('idle');
+  const [reconnectNonce, setReconnectNonce] = useState(0);
   const [activeSocket, setActiveSocket] = useState<Socket | null>(null);
   const socketRef = useRef<Socket | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -143,6 +160,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
   const [quickJoinPassword, setQuickJoinPassword] = useState('');
   const [isQuickJoining, setIsQuickJoining] = useState<'play' | 'watch' | null>(null);
   const [isSwitchingSeat, setIsSwitchingSeat] = useState(false);
+  const [isAddingBot, setIsAddingBot] = useState(false);
 
   const [feedback, setFeedback] = useState<{
     readonly kind: 'success' | 'error';
@@ -167,7 +185,22 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     const task = fetchRoomSnapshot(roomId)
       .then((next) => {
         setLoadError(null);
+        recordServerNow(next.serverNow);
         setSnapshot(next);
+      })
+      .catch((err: unknown) => {
+        if (
+          err instanceof ApiClientError &&
+          (err.status === 404 || err.code === 'ROOM_NOT_FOUND')
+        ) {
+          socketRef.current?.disconnect();
+          socketRef.current = null;
+          setActiveSocket(null);
+          setSnapshot(null);
+          setLoadError('Phòng chơi này đã được Chủ phòng đóng.');
+          return;
+        }
+        throw err;
       })
       .finally(() => {
         inFlightSnapshotRef.current = null;
@@ -196,7 +229,9 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
         );
       })
       .finally(() => {
-        setIsLoading(false);
+        if (!controller.signal.aborted) {
+          setIsLoading(false);
+        }
       });
 
     return () => {
@@ -206,8 +241,15 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
 
   // Live Socket.IO subscription & automatic reconnect snapshot recovery
   const viewerId = viewer?.id ?? null;
+  const canConnectSocket = Boolean(
+    viewerId &&
+    snapshot?.room.viewerRole !== null &&
+    snapshot?.room.status !== 'cancelled' &&
+    snapshot?.room.status !== 'expired',
+  );
+
   useEffect(() => {
-    if (!viewerId) {
+    if (!viewerId || !canConnectSocket) {
       return;
     }
 
@@ -217,9 +259,27 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     const subscribeToRoom = () => {
       socket.emit('room:subscribe', { roomId }, (ack?: SocketAck<RoomSnapshot>) => {
         if (ack?.ok) {
+          recordServerNow(ack.data.serverNow);
           setSnapshot(ack.data);
           setSocketState('connected');
           setActiveSocket(socket);
+          setReconnectNonce((n) => n + 1);
+          return;
+        }
+        setSocketState('reconnecting');
+        if (
+          ack?.error.code === 'ROLE_FORBIDDEN' ||
+          ack?.error.code === 'ROOM_NOT_FOUND' ||
+          ack?.error.code === 'ROOM_CLOSED'
+        ) {
+          socket.disconnect();
+          setActiveSocket(null);
+          setLoadError(
+            ack.error.code === 'ROOM_NOT_FOUND' || ack.error.code === 'ROOM_CLOSED'
+              ? 'Phòng chơi này đã được Chủ phòng đóng.'
+              : ack.error.message,
+          );
+          setSnapshot(null);
         }
       });
     };
@@ -239,6 +299,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
 
     socket.on('room:snapshot', (incoming: RoomSnapshot) => {
       if (incoming.room.id === roomId) {
+        recordServerNow(incoming.serverNow);
         setSnapshot(incoming);
       }
     });
@@ -304,7 +365,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
       socketRef.current = null;
       setActiveSocket(null);
     };
-  }, [refreshSnapshotOnly, roomId, viewerId]);
+  }, [canConnectSocket, refreshSnapshotOnly, roomId, viewerId]);
 
   const handleManualRefresh = () => {
     setIsRefreshing(true);
@@ -323,7 +384,11 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedTarget(kind);
-      setTimeout(() => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
         setCopiedTarget((curr) => (curr === kind ? null : curr));
       }, 2000);
     } catch {
@@ -385,6 +450,46 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     }
   };
 
+  const handleAddBot = async () => {
+    setFeedback(null);
+    setIsAddingBot(true);
+    try {
+      const botMember = await addRoomBot(roomId);
+      setSnapshot((prev) => applyMemberUpdateToSnapshot(prev, botMember, viewerId));
+      setFeedback({
+        kind: 'success',
+        message: `Đã mời ${botMember.displayName} ngồi vào ghế trống!`,
+      });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        message: err instanceof ApiClientError ? err.message : 'Chưa thêm được Bot AI.',
+      });
+    } finally {
+      setIsAddingBot(false);
+    }
+  };
+
+  const handleRemoveBot = async (target: RoomMemberPublic) => {
+    setFeedback(null);
+    setBusyMemberId(target.memberId);
+    try {
+      await removeRoomBot(roomId, target.playerId);
+      setSnapshot((prev) => removeMemberFromSnapshot(prev, target.playerId));
+      setFeedback({
+        kind: 'success',
+        message: `Đã cho ${target.displayName} rời ghế.`,
+      });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        message: err instanceof ApiClientError ? err.message : 'Chưa xóa được Bot AI.',
+      });
+    } finally {
+      setBusyMemberId(null);
+    }
+  };
+
   const handleToggleReady = async (nextReady: boolean) => {
     setFeedback(null);
     setIsTogglingReady(true);
@@ -437,6 +542,11 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
     try {
       const updatedRoom = await closeRoom(roomId, closeReason.trim() || undefined);
       setSnapshot((prev) => (prev ? { ...prev, room: updatedRoom } : prev));
+      if (updatedRoom.status === 'cancelled') {
+        socketRef.current?.disconnect();
+        socketRef.current = null;
+        setActiveSocket(null);
+      }
       setConfirmCloseOpen(false);
       setFeedback({ kind: 'success', message: 'Đã đóng phòng chơi.' });
     } catch (err) {
@@ -558,7 +668,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
 
   return (
     <div className="space-y-6">
-      {feedback && (
+      {feedback && (feedback.kind === 'error' || room.status === 'waiting') && (
         <div
           role="alert"
           className={`flex items-start gap-2.5 rounded-2xl border p-4 text-sm ${
@@ -582,7 +692,22 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded-full border border-indigo-400/40 bg-indigo-500/15 px-3 py-0.5 text-xs font-semibold text-indigo-200">
-                {PLAY_MODE_LABELS[room.playMode]}
+                {(() => {
+                  const firstGameKey =
+                    snapshot.currentStage?.gameKey ??
+                    snapshot.tournament?.stages[0]?.gameKey ??
+                    null;
+                  if (
+                    room.playMode === 'head_to_head' &&
+                    (firstGameKey === 'uno' ||
+                      firstGameKey === 'exploding-kittens' ||
+                      firstGameKey === 'co-ca-ngua' ||
+                      firstGameKey === 'draw-and-guess')
+                  ) {
+                    return 'Bàn Party nhiều người';
+                  }
+                  return PLAY_MODE_LABELS[room.playMode];
+                })()}
               </span>
               <span
                 className={`rounded-full border px-3 py-0.5 text-xs font-semibold ${
@@ -602,7 +727,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                   Có mật khẩu
                 </span>
               )}
-              {viewerId && (
+              {canConnectSocket && (
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
                     socketState === 'connected'
@@ -735,6 +860,25 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {(isOwner || viewerRole === 'co_host') &&
+              room.playMode === 'head_to_head' &&
+              room.status === 'waiting' &&
+              openSeats > 0 && (
+                <button
+                  type="button"
+                  disabled={isAddingBot}
+                  onClick={() => void handleAddBot()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-400/40 bg-cyan-500/15 px-3.5 py-2 text-xs font-extrabold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
+                >
+                  {isAddingBot ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Bot className="h-3.5 w-3.5 text-cyan-300" />
+                  )}
+                  + Thêm Bot AI ({openSeats} ghế trống)
+                </button>
+              )}
+
             {selfMember &&
               selfMember.role === 'spectator' &&
               room.status === 'waiting' &&
@@ -970,11 +1114,45 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
         </section>
       )}
 
+      {/* Bảng Tỉ Số Tích Lũy Chuỗi Ván (giữ qua các lần Mở ván mới / Rematch) */}
+      {room.seriesScores.length > 0 && (
+        <section className="rounded-2xl border border-amber-500/30 bg-gradient-to-r from-amber-500/10 via-slate-900/80 to-indigo-500/10 px-5 py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-amber-300">
+              <Trophy className="h-4 w-4 text-amber-400" />
+              Bảng tỉ số chuỗi ván của bàn
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {room.seriesScores.map((entry, idx) => (
+                <span
+                  key={entry.playerId}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1 text-xs font-bold ${
+                    idx === 0 && entry.wins > 0
+                      ? 'border-amber-400/50 bg-amber-500/20 text-amber-100'
+                      : 'border-slate-700/80 bg-slate-950/70 text-slate-200'
+                  }`}
+                >
+                  <span>{entry.displayName}:</span>
+                  <strong className="text-emerald-300">{entry.wins} thắng</strong>
+                  <span className="text-[10px] text-slate-400">({entry.gamesPlayed} ván)</span>
+                </span>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Biểu cảm & câu khịa nhanh realtime */}
+      {canConnectSocket && activeSocket && (
+        <QuickReactionsBar roomId={room.id} socket={activeSocket} />
+      )}
+
       {/* Khu vực Thi đấu & Trò chơi trực tiếp */}
       <TournamentArena
         snapshot={snapshot}
         viewer={viewer}
         socket={activeSocket}
+        reconnectNonce={reconnectNonce}
         onSnapshotRefresh={refreshSnapshotOnly}
       />
 
@@ -997,16 +1175,23 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
           <div className="mt-4 divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950/50">
             {members.map((member) => {
               const isSelf = viewer?.id === member.playerId;
-              const isOnline = onlineSet.has(member.playerId);
+              const isOnline = member.isBot || onlineSet.has(member.playerId);
               const isRowBusy = busyMemberId === member.memberId;
 
-              const canEditRole = isOwner && !isSelf && member.role !== 'owner' && isRoomOpen;
+              const isTargetOwner =
+                member.playerId === room.ownerPlayerId || member.role === 'owner';
+              const canEditRole =
+                isOwner && !isSelf && !member.isBot && !isTargetOwner && isRoomOpen;
               const canKickTarget =
                 isRoomOpen &&
                 !isSelf &&
-                member.role !== 'owner' &&
+                !member.isBot &&
+                !isTargetOwner &&
                 (isOwner || (viewerRole === 'co_host' && member.role !== 'co_host'));
-              const canBanTarget = isRoomOpen && !isSelf && member.role !== 'owner' && isOwner;
+              const canBanTarget =
+                isRoomOpen && !isSelf && !member.isBot && !isTargetOwner && isOwner;
+              const canRemoveBot =
+                member.isBot && room.status === 'waiting' && (isOwner || viewerRole === 'co_host');
 
               return (
                 <div
@@ -1015,7 +1200,11 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                 >
                   <div className="flex items-center gap-3">
                     <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-indigo-500/20 text-xs font-bold text-indigo-200 ring-1 ring-indigo-500/30">
-                      {member.displayName.slice(0, 2).toUpperCase()}
+                      {member.isBot ? (
+                        <Bot className="h-5 w-5 text-cyan-300" />
+                      ) : (
+                        member.displayName.slice(0, 2).toUpperCase()
+                      )}
                       <span
                         title={isOnline ? 'Đang trực tuyến' : 'Chưa kết nối trực tiếp'}
                         className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full ring-2 ring-slate-950 ${
@@ -1029,6 +1218,12 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                         {isSelf && (
                           <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-300">
                             Bạn
+                          </span>
+                        )}
+                        {member.isBot && (
+                          <span className="inline-flex items-center gap-1 rounded bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-bold text-cyan-300">
+                            <Bot className="h-3 w-3" />
+                            Bot AI
                           </span>
                         )}
                         {member.role === 'spectator' ? (
@@ -1050,13 +1245,28 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                       </div>
                       <p className="mt-0.5 text-xs text-slate-400">
                         {ROOM_ROLE_LABELS[member.role]}
-                        {member.isGuest ? ' · Khách chơi nhanh' : ' · Thành viên'}
+                        {member.isBot
+                          ? ' · Máy tự động thông minh'
+                          : member.isGuest
+                            ? ' · Khách chơi nhanh'
+                            : ' · Thành viên'}
                       </p>
                     </div>
                   </div>
 
-                  {(canEditRole || canKickTarget || canBanTarget) && (
+                  {(canEditRole || canKickTarget || canBanTarget || canRemoveBot) && (
                     <div className="flex flex-wrap items-center gap-2">
+                      {canRemoveBot && (
+                        <button
+                          type="button"
+                          disabled={isRowBusy}
+                          onClick={() => void handleRemoveBot(member)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
+                        >
+                          <UserMinus className="h-3.5 w-3.5" />
+                          Cho Bot nghỉ
+                        </button>
+                      )}
                       {canEditRole && (
                         <select
                           aria-label={`Đổi vai trò của ${member.displayName}`}

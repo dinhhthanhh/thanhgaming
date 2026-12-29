@@ -33,6 +33,7 @@ The room has one immutable `playMode`: `head_to_head`, `elimination` or `score_a
 | `game:attempt:submit` | `{ attemptId, idempotencyKey, submission }` | Player sở hữu attempt | Validate schema/deadline/game rules, persist result |
 | `match:confirm-ready` | `{ matchId, ready }` | Player thuộc match | Ghi trạng thái ready cho match |
 | `match:action` | `{ matchId, idempotencyKey, expectedStateVersion, action }` | Player thuộc match, đúng actor/turn | Validate action theo luật và commit authoritative state; reject stale/out-of-turn action |
+| `room:reaction` | `{ roomId, code }` | Active room member (rate limit 3 / 6s) | Broadcast quick emoji/phrase reaction (`laugh`, `fire`, `shock`, `clap`, `hurry`, `no_boom`, `gg`) |
 
 `host:command.action` whitelist ban đầu:
 - `OPEN_REGISTRATION`
@@ -68,7 +69,10 @@ Không chấp nhận tên action bất kỳ hoặc SQL-like payload.
 | `stage:resumed` | stageId, resumedAt, deadlineAt | Vòng tiếp tục |
 | `stage:completed` | stageId, resultSummary, qualifiedCount, nextStageId? | Vòng đã finalize |
 | `match:updated` | match public summary | Match state/winner change |
-| `match:state` | `{ matchId, stateVersion, publicState, serverNow }` | Public or player-filtered private state | Authoritative committed match snapshot/delta |
+| `stage:countdown` | `{ stageId, scheduledStartAt, serverNow }` | Room members | Synchronized 3-2-1 countdown overlay anchored to `serverNow` |
+| `match:state` | `{ matchId, stateVersion, publicState, turnDeadlineAt, serverNow }` | Room members & spectators | Scrubbed authoritative match state (never leaks private hands/decks) |
+| `match:private-state` | `{ matchId, stateVersion, myPrivateState }` | Private channel `player:{playerId}` ONLY | Delivers hidden hands, playable hints, and Mèo Nổ peeked top-3 cards exclusively to the owning seat |
+| `room:reaction` | `{ id, roomId, playerId, displayName, code, sentAt }` | Room members | Ephemeral floating reaction bubble |
 | `match:turn:changed` | `{ matchId, activePlayerId, deadlineAt, stateVersion }` | Turn-based games | Next actor and turn deadline |
 | `match:action:rejected` | `{ matchId, code, message, expectedStateVersion }` | Requesting player | Action rejected; client must sync snapshot |
 | `match:completed` | `{ matchId, outcome, winnerSideNo, completedAt }` | Match members/spectators filtered | Final authoritative outcome |
@@ -172,7 +176,13 @@ Ack lỗi:
 5. Invalid actions receive `match:action:rejected`; stale clients must fetch the latest snapshot.
 6. Server determines win/draw/forfeit; never accept client-supplied winner or final board as authoritative.
 
-Hidden information must be filtered per recipient. For example, UNO hand cards or Battleship ship positions must not be broadcast in a public room event.
+Hidden information must be filtered per recipient. For example, UNO hand cards, Mèo Nổ hands/peeks, or Draw & Guess secret words/close-guess notices must not be broadcast in a public room event.
+
+### Ephemeral Drawing Events (`draw-and-guess`)
+
+- `match:draw:command` (Client → Server → Room, RAM-only buffer, never stored on disk): `{ matchId, turnIndex, command }` where `command` is `stroke` (`0..1000` normalized coordinates), `fill`, `undo`, or `clear`. Rate-limited to `80 / 10s` per player and authorized strictly to the current turn's `drawerSide`.
+- `match:draw:sync` (Client → Server ACK): `{ matchId }` returns `{ matchId, turnIndex, commands }` from the server's ephemeral RAM buffer for late joiners / reconnects.
+- `match:draw:cleared` (Server → Room): `{ matchId }` broadcast when advancing to a new turn or completing the match.
 
 ### `elimination`
 

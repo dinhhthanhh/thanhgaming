@@ -35,7 +35,7 @@ function sanitizeSuggestedName(raw: unknown): string {
   return cleaned.length > 0 ? cleaned : 'Player';
 }
 
-export function hashGuestSessionSecret(secret: string): string {
+function hashGuestSessionSecret(secret: string): string {
   return createHash('sha256').update(secret, 'utf8').digest('hex');
 }
 

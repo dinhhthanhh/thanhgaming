@@ -1,0 +1,14 @@
+node_modules
+.git
+.env
+.env.*
+!.env.example
+apps/web/.next
+apps/web/out
+**/dist
+docs
+tests
+*.log
+coverage
+.vscode
+.idea

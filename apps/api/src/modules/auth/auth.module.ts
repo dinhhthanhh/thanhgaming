@@ -31,13 +31,17 @@ import {
   getOrCreateRequestId,
   type RequestWithContext,
 } from '../../common/http/request-context.js';
+import { RateLimiterService } from '../../common/security/rate-limiter.service.js';
 import { CurrentActor, RequireAuthGuard } from './auth.guard.js';
 import { AuthService } from './auth.service.js';
 import { SOCKET_TICKET_TTL_SECONDS, TokenService } from './token.service.js';
 
 @Controller()
 export class AuthController {
-  constructor(@Inject(AuthService) private readonly authService: AuthService) {}
+  constructor(
+    @Inject(AuthService) private readonly authService: AuthService,
+    @Inject(RateLimiterService) private readonly rateLimiter: RateLimiterService,
+  ) {}
 
   @Get('me')
   @UseGuards(RequireAuthGuard)
@@ -108,6 +112,12 @@ export class AuthController {
     @CurrentActor() actor: AuthenticatedActor,
     @Req() req: RequestWithContext,
   ): Promise<SocketTokenResponse> {
+    this.rateLimiter.consumeOrThrow(
+      `auth:socket-token:${actor.player.id}`,
+      15,
+      60_000,
+      'Yêu cầu cấp phiên kết nối quá nhanh, vui lòng thử lại sau ít giây.',
+    );
     const token = await this.authService.issueSocketToken(actor);
     return {
       data: {

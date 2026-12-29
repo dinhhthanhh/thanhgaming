@@ -1,0 +1,38 @@
+FROM node:22-alpine AS builder
+
+RUN apk add --no-cache openssl && corepack enable && corepack prepare pnpm@10.34.9 --activate
+WORKDIR /app
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json .env.example ./
+COPY packages/contracts/package.json packages/contracts/
+COPY apps/api/package.json apps/api/
+COPY prisma ./prisma
+COPY scripts ./scripts
+
+RUN pnpm install --frozen-lockfile --filter . --filter @thanhgaming/contracts... --filter @thanhgaming/api...
+
+COPY packages/contracts ./packages/contracts
+COPY apps/api ./apps/api
+
+RUN pnpm db:generate && pnpm --filter @thanhgaming/contracts build && pnpm --filter @thanhgaming/api build
+
+FROM node:22-alpine AS runner
+
+RUN apk add --no-cache openssl && corepack enable && corepack prepare pnpm@10.34.9 --activate
+WORKDIR /app
+ENV NODE_ENV=production
+
+COPY --from=builder /app/package.json ./package.json
+COPY --from=builder /app/pnpm-workspace.yaml ./pnpm-workspace.yaml
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/prisma ./prisma
+COPY --from=builder /app/scripts ./scripts
+COPY --from=builder /app/packages/contracts/package.json ./packages/contracts/package.json
+COPY --from=builder /app/packages/contracts/dist ./packages/contracts/dist
+COPY --from=builder /app/packages/contracts/node_modules ./packages/contracts/node_modules
+COPY --from=builder /app/apps/api/package.json ./apps/api/package.json
+COPY --from=builder /app/apps/api/dist ./apps/api/dist
+COPY --from=builder /app/apps/api/node_modules ./apps/api/node_modules
+
+EXPOSE 10000
+CMD ["sh", "-c", "pnpm db:migrate:deploy && exec node apps/api/dist/main.js"]

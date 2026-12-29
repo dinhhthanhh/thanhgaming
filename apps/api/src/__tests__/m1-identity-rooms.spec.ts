@@ -80,15 +80,21 @@ describe('M1 HTTP Integration — Identity, Mode-first Catalog & Room Lifecycle'
     ]);
 
     const h2hGames = await request(server).get('/api/v1/games?playMode=head_to_head').expect(200);
-    expect(h2hGames.body.data).toHaveLength(2);
+    expect(h2hGames.body.data).toHaveLength(5);
     expect(h2hGames.body.data.map((g: { gameKey: string }) => g.gameKey)).toEqual([
       'caro',
       'co-ca-ngua',
+      'draw-and-guess',
+      'uno',
+      'exploding-kittens',
     ]);
 
     const scoreGames = await request(server).get('/api/v1/games?playMode=score_attack').expect(200);
-    expect(scoreGames.body.data).toHaveLength(1);
-    expect(scoreGames.body.data[0].gameKey).toBe('flappy-bird');
+    expect(scoreGames.body.data).toHaveLength(2);
+    expect(scoreGames.body.data.map((g: { gameKey: string }) => g.gameKey)).toEqual([
+      'flappy-bird',
+      'block-blast',
+    ]);
   });
 
   it('enforces Mode-first creation, Argon2id room password, HttpOnly Guest cookies, capacity limits, RBAC & audit logs', async () => {

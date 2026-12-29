@@ -1,7 +1,7 @@
-# Mini-game Tournament Platform — ThanhGaming Arena
+# Mini-game Tournament Platform — ThanhGaming Arena (v2.0)
 
-**Phiên bản đặc tả:** 1.1 (Mode-first Architecture)  
-**Trạng thái hiện tại:** Milestone M0 → M5 hoàn tất (Định danh Hybrid, Sảnh Realtime, 3 Engine thi đấu, 4 Trò chơi trực tiếp & Vận hành giải đấu nhiều vòng)  
+**Phiên bản đặc tả:** 2.0 (Mode-first Architecture + Hidden-State Party Engine + Free Cloud Deploy)  
+**Trạng thái hiện tại:** Milestone M0 → M10 hoàn tất (4 nhóm phòng, 8 trò chơi, Sảnh công khai, Bot AI, Anti-AFK Timer, Âm thanh Web Audio, Biểu cảm nhanh, Bục Vinh Danh Top 3 & Deploy 0đ/tháng)  
 **Production Web:** https://thanhgaming.vercel.app
 
 ---
@@ -20,8 +20,8 @@ thanhgaming/
 │  └─ web/                      # Next.js App Router + Tailwind CSS v4 + Socket.IO Client
 │     └─ src/
 │        ├─ app/                # Routes: /, /auth, /rooms/new, /join, /rooms/[roomId]
-│        ├─ features/           # layout, landing, auth, rooms, games (4 games), tournament
-│        └─ lib/                # env, supabase-auth, api-client, socket-client, labels
+│        ├─ features/           # layout, landing, auth, rooms, games (8 games), tournament
+│        └─ lib/                # env, supabase-auth, api-client, socket-client, server-clock, sound-effects
 ├─ packages/
 │  └─ contracts/                # Shared Zod schemas, DTOs, Realtime contracts & deterministic game rules
 ├─ prisma/
@@ -29,6 +29,8 @@ thanhgaming/
 │  ├─ migrations/               # Versioned SQL migrations + mode-first triggers + RLS policies
 │  └─ sql/                      # Trigger bất biến play_mode, CHECK constraints & Supabase RLS
 ├─ docs/                        # Bộ đặc tả chi tiết (api/, realtime/, catalog/, database/)
+├─ Dockerfile.api               # Multi-stage Node 22 Alpine build cho backend NestJS + Socket.IO
+├─ render.yaml                  # Render Free Blueprint (0đ/tháng, Singapore region)
 ├─ .github/workflows/ci.yml     # GitHub Actions CI
 ├─ .env.example                 # Biến môi trường mẫu (không chứa secret)
 └─ README.md
@@ -36,18 +38,71 @@ thanhgaming/
 
 ---
 
-## 2. Bốn trò chơi đã tích hợp sẵn theo 3 chế độ thi đấu
+## 2. Tám trò chơi tích hợp sẵn theo 4 trải nghiệm tạo phòng
 
-| Trò chơi (`gameKey`) | Tên hiển thị          | Chế độ (`playMode`) | Engine xử lý        | Cơ chế chấm kết quả                                                                                             |
-| -------------------- | --------------------- | ------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `caro`               | **Cờ Caro 5 Ô**       | `head_to_head`      | `MatchEngine`       | Bàn cờ 15x15 kiểm tra lượt & phiên bản nước đi trực tiếp trên máy chủ, tự chia nhánh 1v1 & xử lý miễn đấu (BYE) |
-| `sliding-puzzle`     | **Xếp Hình Trượt Số** | `elimination`       | `EliminationEngine` | Sinh bàn cờ đảm bảo 100% giải được theo seed; xác minh toàn bộ chuỗi bước trượt trên máy chủ                    |
-| `pikachu-matching`   | **Nối Hình Pikachu**  | `elimination`       | `EliminationEngine` | Thuật toán nối hình tối đa 2 góc rẽ (kể cả viền ngoài); xác minh từng cặp nối & đảo hình theo seed              |
-| `flappy-bird`        | **Chim Bay Vượt Ống** | `score_attack`      | `ScoreEngine`       | HTML5 Canvas 60fps với độ cao cột ống đồng bộ theo seed giải đấu; kiểm tra thời hạn & ngưỡng vật lý             |
+| Trò chơi (`gameKey`) | Tên hiển thị                  | Nhóm tạo phòng (`experienceCategory`) | DB `playMode`  |                 Ghế | Engine & Cơ chế chống gian lận                                                                    |
+| -------------------- | ----------------------------- | ------------------------------------- | -------------- | ------------------: | ------------------------------------------------------------------------------------------------- |
+| `caro`               | **Cờ Caro 5 Ô**               | `duel_1v1`                            | `head_to_head` | 2 (hoặc nhánh 4–16) | `MatchEngine`: bàn 11/15/19×19, turn timer + forfeit sau 2 lượt AFK liên tiếp, Bot AI             |
+| `co-ca-ngua`         | **Cờ Cá Ngựa**                | `party_ffa`                           | `head_to_head` |                 2–4 | `MatchEngine`: xúc xắc server-authoritative, đá ngựa, 1–4 ngựa/chuồng, Bot AI                     |
+| `uno`                | **Bài UNO Sắc Màu**           | `party_ffa`                           | `head_to_head` |                 2–6 | `MatchEngine` (Hidden-State): cộng dồn `+2/+4`, 2p Reverse=Skip, bài riêng qua kênh `player:{id}` |
+| `exploding-kittens`  | **Mèo Nổ Đấu Trí**            | `party_ffa`                           | `head_to_head` |                 2–5 | `MatchEngine` (Hidden-State): Defuse giấu bom, Xem trước 3 lá, cửa sổ 3s chặn _Không!_, cặp mèo   |
+| `sliding-puzzle`     | **Xếp Hình Trượt Số**         | `elimination`                         | `elimination`  |               1–100 | `EliminationEngine`: bàn 3×3/4×4 giải được theo seed, phím Mũi tên/WASD + vuốt cảm ứng            |
+| `pikachu-matching`   | **Nối Hình Pikachu**          | `elimination`                         | `elimination`  |               1–100 | `EliminationEngine`: tia sét SVG nối tối đa 2 góc rẽ, Gợi ý cặp & tự đảo hình khi bế tắc          |
+| `flappy-bird`        | **Chim Bay Vượt Ống**         | `score_attack`                        | `score_attack` |               1–100 | `ScoreEngine`: Canvas HiDPI đồng bộ cột ống theo seed, tự chốt điểm khi chạm `00:00`              |
+| `block-blast`        | **Xếp Gạch Nổ (Block Blast)** | `score_attack`                        | `score_attack` |               1–100 | `ScoreEngine` (Seeded Replay): khay 3 gạch 8×8 công bằng theo seed, combo xóa hàng/cột            |
+
+### Tính năng nổi bật v2.0
+
+- **Tạo phòng atomic 1 bước (`/rooms/new`):** Chọn 1 trong 4 thẻ trải nghiệm → tự sinh form luật động từ `uiConfigFields` → tạo phòng + giải đấu + vòng đấu trong 1 transaction.
+- **Sảnh phòng công khai (`GET /api/v1/rooms/public`):** Vào phòng 1 chạm ngay từ trang chủ `/` và `/join`.
+- **Bot AI thông minh (`POST/DELETE /api/v1/rooms/:id/bots`):** Lấp ghế trống cho cả Caro, Cờ Cá Ngựa, UNO và Mèo Nổ (kể cả phản ứng `play_nope`/`pass_nope`).
+- **Anti-AFK Turn Timer & Auto-Finalize:** Đồng hồ lượt đồng bộ `serverNow`, tự rút bài/đánh an toàn khi hết giờ, tự chốt vòng khi hết `deadlineAt + 2.5s` hoặc khi 100% người chơi đã hoàn tất.
+- **Game Juice:** Web Audio API thuần code (kèm nút tắt/bật trên header), biểu cảm nhanh realtime (`room:reaction` có rate limit), đếm ngược `3 → 2 → 1 → CHIẾN!`, tỉ số tích lũy `seriesScores` qua các ván rematch và Bục Vinh Danh Top 3 + Confetti.
 
 ---
 
-## 3. Cài đặt & Chạy Local
+## 3. Deploy Miễn Phí 0đ/tháng qua GitHub (Chơi Online Cùng Bạn Bè)
+
+Kiến trúc Free 100%: **Supabase Free (500MB Postgres + Auth)** + **Render Free (Docker NestJS + Socket.IO, Singapore)** + **Vercel Free Hobby (Next.js App Router)**.
+
+### Bước 1 — Push code lên GitHub
+
+```bash
+git status
+git add .
+git commit -m "feat: ThanhGaming Arena v2.0"
+git push origin main
+```
+
+### Bước 2 — Tạo Database trên Supabase Free
+
+1. Tạo project mới tại https://supabase.com (chọn region **Singapore** cho độ trễ thấp nhất tại Việt Nam).
+2. Lấy 2 chuỗi kết nối Postgres:
+   - `DATABASE_URL` (Transaction pooler cổng `6543`, thêm `?pgbouncer=true&connection_limit=5&pool_timeout=20`)
+   - `DIRECT_URL` (Session pooler / Direct cổng `5432`, dùng cho migration)
+3. Lấy `SUPABASE_URL` và `SUPABASE_PUBLISHABLE_KEY` (Anon key).
+
+### Bước 3 — Deploy Backend (API + Socket.IO) trên Render Free
+
+1. Vào https://render.com → **New** → **Blueprint** → chọn repo GitHub (Render tự đọc [render.yaml](render.yaml) và [Dockerfile.api](Dockerfile.api)).
+2. Điền các biến môi trường: `DATABASE_URL`, `DIRECT_URL`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `FRONTEND_URL`, `ALLOWED_ORIGINS`, `CORS_ORIGINS` (trỏ tới domain Vercel của bạn), `COOKIE_DOMAIN` (domain Vercel, ví dụ `thanhgaming.vercel.app`). `GUEST_JWT_SECRET` được Render tự sinh ngẫu nhiên.
+3. Render tự chạy `pnpm db:migrate:deploy` và mở server tại `https://<ten-app>.onrender.com` (health check: `/health/live`).
+
+### Bước 4 — Deploy Web trên Vercel Free
+
+1. Vào https://vercel.com → **Add New Project** → chọn cùng repo GitHub, đặt **Root Directory** = `apps/web`.
+2. Điền Environment Variables:
+   - `BACKEND_API_ORIGIN=https://<ten-app>.onrender.com` (để Next.js Rewrite `/api/v1/*` giữ cookie khách first-party mượt trên iPhone Safari!)
+   - `NEXT_PUBLIC_WS_URL=https://<ten-app>.onrender.com`
+   - `NEXT_PUBLIC_SOCKET_URL=https://<ten-app>.onrender.com`
+   - `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `NEXT_PUBLIC_APP_URL`
+3. Deploy xong là bạn có thể mở link gửi bạn bè chơi ngay!
+
+> **Mẹo giữ Render Free thức 24/7 (tùy chọn):** Render Free sẽ tạm ngủ sau 15 phút không có traffic (lần đầu mở lại đã có **Cold-Start Wakeup Banner** tự đợi 30–50s và kết nối lại). Nếu muốn thức ngay tức thì, tạo 1 cron miễn phí trên `cron-job.org` hoặc `UptimeRobot` gọi `GET https://<ten-app>.onrender.com/health/live` mỗi **12 phút**.
+
+---
+
+## 4. Cài đặt & Chạy Local
 
 ```bash
 corepack enable

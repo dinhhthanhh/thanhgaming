@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { getPlayModeDescriptor, validateWebEnv } from '../lib/env';
+import { computeServerRemainingMs, recordServerNow } from '../lib/server-clock';
 
 describe('apps/web foundation utilities', () => {
+  it('compensates for client clock skew when computing server countdown remaining time', () => {
+    // Suppose server is at 10:00:30Z while client clock is 25s behind (10:00:05Z)
+    const serverIso = '2026-12-29T10:00:30.000Z';
+    const clientNowMs = new Date('2026-12-29T10:00:05.000Z').getTime();
+    recordServerNow(serverIso, clientNowMs);
+
+    // Deadline is 10:00:45Z (exactly 15,000ms after serverNow)
+    const remainingMs = computeServerRemainingMs('2026-12-29T10:00:45.000Z', clientNowMs);
+    expect(remainingMs).toBe(15_000);
+  });
   it('applies local development defaults and detects placeholder Supabase config', () => {
     const env = validateWebEnv({
       NEXT_PUBLIC_SUPABASE_URL: 'https://YOUR_PROJECT.supabase.co',
@@ -37,6 +48,13 @@ describe('apps/web foundation utilities', () => {
         NEXT_PUBLIC_API_BASE_URL: 'not-a-valid-url',
       }),
     ).toThrowError(/Invalid web public environment configuration/);
+  });
+
+  it('derives socketUrl from NEXT_PUBLIC_API_URL when NEXT_PUBLIC_WS_URL is omitted', () => {
+    const env = validateWebEnv({
+      NEXT_PUBLIC_API_URL: 'https://render-api.example.com/api/v1',
+    });
+    expect(env.socketUrl).toBe('https://render-api.example.com');
   });
 
   it('resolves mode descriptors with matching engines', () => {

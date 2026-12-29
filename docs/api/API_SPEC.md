@@ -23,21 +23,24 @@
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/play-modes` | Public | Three creation modes and metadata |
-| GET | `/games?playMode=...` | Public | Filtered game catalog |
+| GET | `/games?playMode=...` | Public | Filtered game catalog (with dynamic `uiConfigFields`) |
+| GET | `/rooms/public?playMode=...` | Public | Discover active public rooms for 1-click joining |
 | GET | `/me/history` | Account/Guest | Recent 10 match summaries (logged-in accounts only; empty for guests) |
 | POST | `/sessions/register` | Public (rate-limited) | Register confirmed account via Supabase Auth |
 | POST | `/sessions/socket-token` | Guest/account | Issue short-lived WebSocket handshake ticket |
-| POST | `/rooms` | Guest/account | Create room (auto-issues Guest session & `UserXXXX` if unauthenticated) |
+| POST | `/rooms` | Guest/account | Create room + draft tournament + optional `initialStages` atomically (`isBracket`, `turnDurationSeconds`) |
 | POST | `/rooms/join` | Guest/account | Join room; auto-seats latecomers as spectator in `head_to_head` |
+| POST | `/rooms/:id/bots` | Host/Co-host | Add an AI Bot seat to an open `head_to_head` room slot |
+| DELETE | `/rooms/:id/bots/:botPlayerId` | Host/Co-host | Remove an AI Bot seat while room is `waiting` |
 | POST | `/rooms/:id/seat` | Room member | Switch between `player` seat and `spectator` bench while `waiting` |
-| POST | `/rooms/:id/rematch` | Host | Reset room table to `waiting` for the next match & seat rotation |
-| GET | `/stages/:id/matches` | Public room / Member | Public match states for players and spectators |
+| POST | `/rooms/:id/rematch` | Host | Reset room table to `waiting` while preserving cumulative `seriesScores` |
+| GET | `/stages/:id/matches` | Public room / Member | Scrubbed `publicState` + viewer-only `myPrivateState` + `turnDeadlineAt` |
 | GET | `/stages/:id/leaderboard` | Public room / Member | Live or finalized stage leaderboard |
 | POST | `/rooms/:id/tournament` | Host | Create or return the room's tournament |
 | POST | `/tournaments/:id/stages` | Host | Add compatible stage |
 | POST | `/matches/:id/actions` | Match player | Optional HTTP fallback for an authoritative match action |
-| POST | `/stages/:id/start` | Host | Lock roster and start stage |
-| POST | `/stages/:id/finalize` | Host/system | Idempotent stage finalization |
+| POST | `/stages/:id/start` | Host | Lock roster and start stage (supports `countdownSeconds` for 3-2-1 sync) |
+| POST | `/stages/:id/finalize` | Host/system | Idempotent stage finalization (also auto-triggered when due or 100% finished) |
 
 ## 4. CreateRoomRequest
 

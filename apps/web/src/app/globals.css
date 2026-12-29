@@ -16,3 +16,18 @@ body {
   color: #f1f5f9;
   -webkit-font-smoothing: antialiased;
 }
+
+@keyframes tg-confetti-fall {
+  0% {
+    transform: translateY(-16px) rotate(0deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(190px) rotate(540deg);
+    opacity: 0;
+  }
+}
+
+.tg-confetti-piece {
+  animation: tg-confetti-fall 2.6s ease-in infinite;
+}

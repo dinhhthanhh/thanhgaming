@@ -200,7 +200,7 @@ describe('M5 End-to-End Tournament Orchestration — Multi-Stage Elimination & H
     await request(server)
       .post(`/api/v1/stages/${stage1Id}/start`)
       .set('Authorization', 'Bearer host-token')
-      .send({})
+      .send({ countdownSeconds: 0 })
       .expect(200);
 
     const g1AttemptRes = await request(server)
@@ -250,7 +250,7 @@ describe('M5 End-to-End Tournament Orchestration — Multi-Stage Elimination & H
     await request(server)
       .post(`/api/v1/stages/${stage2Id}/start`)
       .set('Authorization', 'Bearer host-token')
-      .send({})
+      .send({ countdownSeconds: 0 })
       .expect(200);
 
     const g1Stage2Att = await request(server)
@@ -324,7 +324,7 @@ describe('M5 End-to-End Tournament Orchestration — Multi-Stage Elimination & H
     await request(server)
       .post(`/api/v1/stages/${stageId}/start`)
       .set('Authorization', 'Bearer host-token')
-      .send({})
+      .send({ countdownSeconds: 0 })
       .expect(200);
 
     const r1MatchesRes = await request(server)
@@ -456,7 +456,7 @@ describe('M5 End-to-End Tournament Orchestration — Multi-Stage Elimination & H
     await request(server)
       .post(`/api/v1/stages/${stageId}/start`)
       .set('Authorization', 'Bearer host-token')
-      .send({})
+      .send({ countdownSeconds: 0 })
       .expect(200);
 
     // Public room allows unauthenticated visitors to view live matches & leaderboard
@@ -538,7 +538,7 @@ describe('M5 End-to-End Tournament Orchestration — Multi-Stage Elimination & H
     await request(server)
       .post(`/api/v1/stages/${ludoStage.body.data.id}/start`)
       .set('Authorization', 'Bearer host-token')
-      .send({})
+      .send({ countdownSeconds: 0 })
       .expect(200);
 
     const ludoMatches = await request(server)
@@ -587,7 +587,7 @@ describe('M5 End-to-End Tournament Orchestration — Multi-Stage Elimination & H
       await request(server)
         .post(`/api/v1/stages/${caroStage.body.data.id}/start`)
         .set('Authorization', 'Bearer host-token')
-        .send({})
+        .send({ countdownSeconds: 0 })
         .expect(200);
 
       const mList = await request(server)

@@ -32,8 +32,10 @@ import {
   getOrCreateRequestId,
   type RequestWithContext,
 } from '../../common/http/request-context.js';
+import { RateLimiterService } from '../../common/security/rate-limiter.service.js';
 import { CurrentActor, RequireAuthGuard } from '../auth/auth.guard.js';
 import { AuthService } from '../auth/auth.service.js';
+import { MatchSchedulerService } from './match-scheduler.service.js';
 import { TournamentsService } from './tournaments.service.js';
 
 @Controller()
@@ -41,6 +43,7 @@ export class TournamentsController {
   constructor(
     @Inject(TournamentsService) private readonly tournamentsService: TournamentsService,
     @Inject(AuthService) private readonly authService: AuthService,
+    @Inject(RateLimiterService) private readonly rateLimiter: RateLimiterService,
   ) {}
 
   @Post('tournaments/:tournamentId/stages')
@@ -80,8 +83,13 @@ export class TournamentsController {
     @Req() req: RequestWithContext,
   ): Promise<StageResponse> {
     const requestId = getOrCreateRequestId(req);
-    parseWithSchema(StartStageRequestSchema, body ?? {});
-    const started = await this.tournamentsService.startStage(stageId, actor, requestId);
+    const input = parseWithSchema(StartStageRequestSchema, body ?? {});
+    const started = await this.tournamentsService.startStage(
+      stageId,
+      actor,
+      requestId,
+      input.countdownSeconds,
+    );
     return { data: started, meta: { requestId } };
   }
 
@@ -129,6 +137,12 @@ export class TournamentsController {
     @Body() body: unknown,
     @Req() req: RequestWithContext,
   ): Promise<MatchActionResponse> {
+    this.rateLimiter.consumeOrThrow(
+      `http:match-action:${actor.player.id}`,
+      80,
+      10_000,
+      'Thao tác quá nhanh, vui lòng chậm lại một chút.',
+    );
     const input = parseWithSchema(MatchActionRequestSchema, body);
     const view = await this.tournamentsService.submitMatchAction(matchId, actor, input);
     return { data: view, meta: { requestId: getOrCreateRequestId(req) } };
@@ -154,6 +168,12 @@ export class TournamentsController {
     @Body() body: unknown,
     @Req() req: RequestWithContext,
   ): Promise<StartAttemptResponse> {
+    this.rateLimiter.consumeOrThrow(
+      `http:attempt-start:${actor.player.id}`,
+      15,
+      30_000,
+      'Bạn mở lượt chơi quá nhanh, vui lòng chờ vài giây.',
+    );
     const input = parseWithSchema(StartAttemptRequestSchema, body);
     const started = await this.tournamentsService.startPlayerAttempt(
       stageId,
@@ -172,6 +192,12 @@ export class TournamentsController {
     @Body() body: unknown,
     @Req() req: RequestWithContext,
   ): Promise<SubmitAttemptResponse> {
+    this.rateLimiter.consumeOrThrow(
+      `http:attempt-submit:${actor.player.id}`,
+      15,
+      30_000,
+      'Bạn gửi kết quả quá nhanh, vui lòng chờ vài giây.',
+    );
     const input = parseWithSchema(SubmitAttemptRequestSchema, body);
     const result = await this.tournamentsService.submitPlayerAttempt(
       attemptId,
@@ -195,7 +221,7 @@ export class TournamentsController {
 
 @Module({
   controllers: [TournamentsController],
-  providers: [TournamentsService],
-  exports: [TournamentsService],
+  providers: [TournamentsService, MatchSchedulerService],
+  exports: [TournamentsService, MatchSchedulerService],
 })
 export class TournamentsModule {}

@@ -20,6 +20,7 @@ import {
   type GameVersionDetailResponse,
   PLAY_MODE_CATALOG,
   type PlayModesListResponse,
+  getBuiltinManifestByKey,
 } from '@thanhgaming/contracts';
 import { DomainException, parseWithSchema } from '../../common/errors/domain.exception.js';
 import {
@@ -58,63 +59,65 @@ export class CatalogService implements OnModuleInit {
   }
 
   async seedBuiltinCatalog(): Promise<void> {
-    for (const manifest of BUILTIN_GAME_MANIFESTS) {
-      const game = await this.prismaService.db.game.upsert({
-        where: { gameKey: manifest.gameKey },
-        update: {
-          name: manifest.name,
-          description: manifest.description,
-          category: manifest.category,
-          isActive: true,
-        },
-        create: {
-          gameKey: manifest.gameKey,
-          name: manifest.name,
-          description: manifest.description,
-          category: manifest.category,
-          isActive: true,
-        },
-        select: { id: true },
-      });
+    await Promise.all(
+      BUILTIN_GAME_MANIFESTS.map(async (manifest) => {
+        const game = await this.prismaService.db.game.upsert({
+          where: { gameKey: manifest.gameKey },
+          update: {
+            name: manifest.name,
+            description: manifest.description,
+            category: manifest.category,
+            isActive: true,
+          },
+          create: {
+            gameKey: manifest.gameKey,
+            name: manifest.name,
+            description: manifest.description,
+            category: manifest.category,
+            isActive: true,
+          },
+          select: { id: true },
+        });
 
-      await this.prismaService.db.gameVersion.upsert({
-        where: {
-          gameId_version: {
+        await this.prismaService.db.gameVersion.upsert({
+          where: {
+            gameId_version: {
+              gameId: game.id,
+              version: manifest.version,
+            },
+          },
+          update: {
+            supportedPlayModes: [...manifest.supportedPlayModes],
+            supportedFormats: [...manifest.supportedFormats],
+            executionModel: manifest.executionModel,
+            validationStrategy: manifest.validationStrategy,
+            minPlayers: manifest.minPlayers,
+            maxPlayers: manifest.maxPlayers,
+            requiresRealtimeSync: manifest.requiresRealtimeSync,
+            configSchema: manifest.configSchema as Prisma.InputJsonObject,
+            defaultConfig: manifest.defaultConfig as Prisma.InputJsonObject,
+            isPublished: true,
+          },
+          create: {
             gameId: game.id,
             version: manifest.version,
+            supportedPlayModes: [...manifest.supportedPlayModes],
+            supportedFormats: [...manifest.supportedFormats],
+            executionModel: manifest.executionModel,
+            validationStrategy: manifest.validationStrategy,
+            minPlayers: manifest.minPlayers,
+            maxPlayers: manifest.maxPlayers,
+            requiresRealtimeSync: manifest.requiresRealtimeSync,
+            configSchema: manifest.configSchema as Prisma.InputJsonObject,
+            resultSchema: {},
+            defaultConfig: manifest.defaultConfig as Prisma.InputJsonObject,
+            clientEntry: `@thanhgaming/games/${manifest.gameKey}`,
+            isPublished: true,
+            publishedAt: new Date(),
           },
-        },
-        update: {
-          supportedPlayModes: [...manifest.supportedPlayModes],
-          supportedFormats: [...manifest.supportedFormats],
-          executionModel: manifest.executionModel,
-          validationStrategy: manifest.validationStrategy,
-          minPlayers: manifest.minPlayers,
-          maxPlayers: manifest.maxPlayers,
-          requiresRealtimeSync: manifest.requiresRealtimeSync,
-          configSchema: manifest.configSchema as Prisma.InputJsonObject,
-          defaultConfig: manifest.defaultConfig as Prisma.InputJsonObject,
-          isPublished: true,
-        },
-        create: {
-          gameId: game.id,
-          version: manifest.version,
-          supportedPlayModes: [...manifest.supportedPlayModes],
-          supportedFormats: [...manifest.supportedFormats],
-          executionModel: manifest.executionModel,
-          validationStrategy: manifest.validationStrategy,
-          minPlayers: manifest.minPlayers,
-          maxPlayers: manifest.maxPlayers,
-          requiresRealtimeSync: manifest.requiresRealtimeSync,
-          configSchema: manifest.configSchema as Prisma.InputJsonObject,
-          resultSchema: {},
-          defaultConfig: manifest.defaultConfig as Prisma.InputJsonObject,
-          clientEntry: `@thanhgaming/games/${manifest.gameKey}`,
-          isPublished: true,
-          publishedAt: new Date(),
-        },
-      });
-    }
+        });
+      }),
+    );
   }
 
   async listCompatibleGames(rawQuery: unknown): Promise<{
@@ -149,23 +152,28 @@ export class CatalogService implements OnModuleInit {
     const slice = hasMore ? rows.slice(0, query.limit) : rows;
     const nextCursor = hasMore ? (slice[slice.length - 1]?.id ?? null) : null;
 
-    const items: GameCatalogItem[] = slice.map((row) => ({
-      gameVersionId: row.id,
-      gameKey: row.game.gameKey,
-      version: row.version,
-      name: row.game.name,
-      description: row.game.description,
-      category: row.game.category,
-      thumbnailUrl: row.game.thumbnailUrl,
-      supportedPlayModes: row.supportedPlayModes,
-      supportedFormats: row.supportedFormats,
-      minPlayers: row.minPlayers,
-      maxPlayers: row.maxPlayers,
-      executionModel: row.executionModel,
-      validationStrategy: row.validationStrategy,
-      configSchema: toJsonObject(row.configSchema),
-      defaultConfig: toJsonObject(row.defaultConfig),
-    }));
+    const items: GameCatalogItem[] = slice.map((row) => {
+      const builtin = getBuiltinManifestByKey(row.game.gameKey);
+      return {
+        gameVersionId: row.id,
+        gameKey: row.game.gameKey,
+        version: row.version,
+        name: row.game.name,
+        description: row.game.description,
+        category: row.game.category,
+        experienceCategory: builtin?.experienceCategory,
+        thumbnailUrl: row.game.thumbnailUrl,
+        supportedPlayModes: row.supportedPlayModes,
+        supportedFormats: row.supportedFormats,
+        minPlayers: row.minPlayers,
+        maxPlayers: row.maxPlayers,
+        executionModel: row.executionModel,
+        validationStrategy: row.validationStrategy,
+        configSchema: toJsonObject(row.configSchema),
+        defaultConfig: toJsonObject(row.defaultConfig),
+        uiConfigFields: builtin ? [...builtin.uiConfigFields] : [],
+      };
+    });
 
     return { items, nextCursor };
   }
@@ -198,6 +206,7 @@ export class CatalogService implements OnModuleInit {
       );
     }
 
+    const builtin = getBuiltinManifestByKey(row.game.gameKey);
     return {
       gameVersionId: row.id,
       gameKey: row.game.gameKey,
@@ -205,6 +214,7 @@ export class CatalogService implements OnModuleInit {
       name: row.game.name,
       description: row.game.description,
       category: row.game.category,
+      experienceCategory: builtin?.experienceCategory,
       thumbnailUrl: row.game.thumbnailUrl,
       supportedPlayModes: row.supportedPlayModes,
       supportedFormats: row.supportedFormats,
@@ -214,6 +224,7 @@ export class CatalogService implements OnModuleInit {
       validationStrategy: row.validationStrategy,
       configSchema: toJsonObject(row.configSchema),
       defaultConfig: toJsonObject(row.defaultConfig),
+      uiConfigFields: builtin ? [...builtin.uiConfigFields] : [],
     };
   }
 }

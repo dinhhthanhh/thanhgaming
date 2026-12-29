@@ -3,21 +3,26 @@
 import {
   CreateRoomRequestSchema,
   type GameCatalogItem,
-  PLAY_MODE_CATALOG,
-  type ParticipantFormat,
+  type GameConfigFieldDescriptor,
+  type InitialRoomStageInput,
   PlayModeSchema,
-  type PlayMode,
+  ROOM_EXPERIENCE_CATEGORIES,
+  RoomExperienceCategorySchema,
+  type RoomExperienceCategory,
   type PlayerIdentity,
   type RoomVisibility,
+  getExperienceDescriptor,
 } from '@thanhgaming/contracts';
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  Dices,
   Eye,
   History,
   Loader2,
+  Settings2,
   Sparkles,
   Swords,
   Timer,
@@ -27,69 +32,122 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { type FormEvent, useEffect, useState } from 'react';
-import {
-  ApiClientError,
-  createRoom,
-  createTournamentStage,
-  fetchCompatibleGames,
-  fetchMe,
-} from '@/lib/api-client';
-import { getPlayModeDescriptor } from '@/lib/env';
-import { PARTICIPANT_FORMAT_LABELS, PLAY_MODE_LABELS } from '@/lib/labels';
+import { type FormEvent, useEffect, useMemo, useState } from 'react';
+import { ApiClientError, createRoom, fetchCompatibleGames, fetchMe } from '@/lib/api-client';
 import { subscribeAuthChanges } from '@/lib/supabase-auth';
 
-const MODE_ICONS: Readonly<Record<PlayMode, typeof Swords>> = {
-  head_to_head: Swords,
+const CATEGORY_ICONS: Readonly<Record<RoomExperienceCategory, typeof Swords>> = {
+  duel_1v1: Swords,
+  party_ffa: Dices,
   elimination: Timer,
   score_attack: Trophy,
 };
 
+const BRACKET_PRESETS = [4, 8, 16, 32] as const;
 const GROUP_PRESETS = [4, 8, 16, 32, 64] as const;
+const TURN_TIME_OPTIONS = [15, 25, 35, 60] as const;
 
-function describeGameSeatRule(game: GameCatalogItem): string {
-  if (game.minPlayers === 2 && game.maxPlayers === 2) {
-    return 'Bàn đúng 2 người chơi (người vào sau ngồi xem chờ hết ván vào chơi)';
+function resolveInitialCategory(
+  rawCat: string | null,
+  rawMode: string | null,
+  rawGame: string | null,
+): RoomExperienceCategory | null {
+  const catParsed = RoomExperienceCategorySchema.safeParse(rawCat);
+  if (catParsed.success) return catParsed.data;
+
+  if (
+    rawGame === 'co-ca-ngua' ||
+    rawGame === 'uno' ||
+    rawGame === 'exploding-kittens' ||
+    rawGame === 'draw-and-guess'
+  ) {
+    return 'party_ffa';
   }
-  if (game.minPlayers < game.maxPlayers && game.maxPlayers <= 6) {
-    return `Bàn từ ${game.minPlayers} đến ${game.maxPlayers} người (3 người cũng chơi được, đủ ${game.maxPlayers} ghế thì dừng)`;
+  if (rawGame === 'caro') return 'duel_1v1';
+
+  const modeParsed = PlayModeSchema.safeParse(rawMode);
+  if (!modeParsed.success) return null;
+  if (modeParsed.data === 'elimination') return 'elimination';
+  if (modeParsed.data === 'score_attack') return 'score_attack';
+  return 'duel_1v1';
+}
+
+function matchesExperienceCategory(
+  game: GameCatalogItem,
+  category: RoomExperienceCategory,
+): boolean {
+  if (game.experienceCategory) {
+    return game.experienceCategory === category;
   }
-  return `Tối đa ${game.maxPlayers} người chơi`;
+  if (category === 'duel_1v1') {
+    return game.supportedFormats.includes('one_vs_one');
+  }
+  if (category === 'party_ffa') {
+    return game.supportedFormats.includes('free_for_all');
+  }
+  if (category === 'elimination') {
+    return game.supportedPlayModes.includes('elimination');
+  }
+  return game.supportedPlayModes.includes('score_attack');
+}
+
+function buildDefaultConfigMap(game: GameCatalogItem): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...game.defaultConfig };
+  for (const field of game.uiConfigFields) {
+    if (out[field.key] === undefined) {
+      out[field.key] = field.defaultValue;
+    }
+  }
+  return out;
 }
 
 export function CreateRoomWizard() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const initialModeParam = PlayModeSchema.safeParse(searchParams.get('mode'));
+  const preselectGameKey = searchParams.get('game')?.trim() || null;
+  const initialCategory = resolveInitialCategory(
+    searchParams.get('category'),
+    searchParams.get('mode'),
+    preselectGameKey,
+  );
 
-  const [step, setStep] = useState<1 | 2 | 3>(initialModeParam.success ? 2 : 1);
-  const [selectedPlayMode, setSelectedPlayMode] = useState<PlayMode | null>(
-    initialModeParam.success ? initialModeParam.data : null,
+  const [step, setStep] = useState<1 | 2 | 3>(initialCategory ? (preselectGameKey ? 3 : 2) : 1);
+  const [selectedCategory, setSelectedCategory] = useState<RoomExperienceCategory | null>(
+    initialCategory,
   );
 
   const [viewer, setViewer] = useState<PlayerIdentity | null>(null);
   const [hostNickname, setHostNickname] = useState('');
 
-  const [catalogGames, setCatalogGames] = useState<readonly GameCatalogItem[]>([]);
-  const [isLoadingGames, setIsLoadingGames] = useState(initialModeParam.success);
+  const [allModeGames, setAllModeGames] = useState<readonly GameCatalogItem[]>([]);
+  const [isLoadingGames, setIsLoadingGames] = useState(Boolean(initialCategory));
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [selectedGameVersionIds, setSelectedGameVersionIds] = useState<readonly string[]>([]);
+  const [gameConfigsByVersion, setGameConfigsByVersion] = useState<
+    Readonly<Record<string, Record<string, unknown>>>
+  >({});
 
-  const [selectedFormat, setSelectedFormat] = useState<ParticipantFormat>(() =>
-    initialModeParam.success
-      ? (getPlayModeDescriptor(initialModeParam.data).typicalFormats[0] ?? 'solo')
-      : 'one_vs_one',
-  );
+  // Room & rules configuration
+  const [isDuelBracket, setIsDuelBracket] = useState(false);
+  const [bracketMaxPlayers, setBracketMaxPlayers] = useState(8);
+  const [partySeatCount, setPartySeatCount] = useState(4);
+  const [groupMaxPlayers, setGroupMaxPlayers] = useState(16);
+  const [turnDurationSeconds, setTurnDurationSeconds] = useState(25);
+  const [stageDurationSeconds, setStageDurationSeconds] = useState(180);
+  const [scoreMaxAttempts, setScoreMaxAttempts] = useState(3);
+  const [scoreAggregation, setScoreAggregation] = useState<'best' | 'sum'>('best');
 
   const [roomName, setRoomName] = useState('');
   const [description, setDescription] = useState('');
   const [visibility, setVisibility] = useState<RoomVisibility>('public');
   const [password, setPassword] = useState('');
-  const [groupMaxPlayers, setGroupMaxPlayers] = useState<number>(16);
   const [allowSpectators, setAllowSpectators] = useState(true);
 
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const experienceDescriptor = selectedCategory ? getExperienceDescriptor(selectedCategory) : null;
+  const selectedPlayMode = experienceDescriptor?.playMode ?? null;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -101,7 +159,7 @@ export function CreateRoomWizard() {
           setHostNickname((prev) => prev || me.displayName);
         }
       } catch {
-        // Guest without session yet — completely fine!
+        // Unauthenticated visitor — guest session will be auto-created on POST /rooms
       }
     };
     void syncViewer();
@@ -115,24 +173,44 @@ export function CreateRoomWizard() {
   }, []);
 
   useEffect(() => {
-    if (!selectedPlayMode) {
+    if (!selectedPlayMode || !selectedCategory) {
       return;
     }
 
     const controller = new AbortController();
+
     void (async () => {
       try {
         const result = await fetchCompatibleGames(selectedPlayMode, undefined, controller.signal);
-        // Sort Cờ Caro first for head_to_head
-        const ordered = [...result.items].sort((a, b) => a.gameKey.localeCompare(b.gameKey));
-        setCatalogGames(ordered);
-        if (ordered.length > 0) {
-          setSelectedGameVersionIds((prev) =>
-            prev.length > 0 ? prev : [ordered[0]!.gameVersionId],
-          );
-          const firstFmt = ordered[0]?.supportedFormats[0];
-          if (firstFmt) {
-            setSelectedFormat(firstFmt);
+        const ordered = [...result.items].sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+        setAllModeGames(ordered);
+
+        const filtered = ordered.filter((g) => matchesExperienceCategory(g, selectedCategory));
+        setGameConfigsByVersion((prev) => {
+          const next = { ...prev };
+          for (const g of ordered) {
+            if (!next[g.gameVersionId]) {
+              next[g.gameVersionId] = buildDefaultConfigMap(g);
+            }
+          }
+          return next;
+        });
+
+        const matchedPreselect = preselectGameKey
+          ? filtered.find((g) => g.gameKey === preselectGameKey)
+          : undefined;
+        const defaultGame = matchedPreselect ?? filtered[0];
+
+        if (defaultGame) {
+          setSelectedGameVersionIds((prev) => {
+            const validExisting = prev.filter((id) => filtered.some((g) => g.gameVersionId === id));
+            if (matchedPreselect) {
+              return [matchedPreselect.gameVersionId];
+            }
+            return validExisting.length > 0 ? validExisting : [defaultGame.gameVersionId];
+          });
+          if (selectedCategory === 'party_ffa') {
+            setPartySeatCount(defaultGame.maxPlayers);
           }
         }
       } catch (err) {
@@ -150,71 +228,158 @@ export function CreateRoomWizard() {
     return () => {
       controller.abort();
     };
-  }, [selectedPlayMode]);
+  }, [preselectGameKey, selectedCategory, selectedPlayMode]);
 
-  const handlePickGame = (game: GameCatalogItem) => {
-    if (selectedPlayMode === 'head_to_head') {
-      // Đối kháng: mỗi bàn cố định đúng 1 trò chơi theo chuẩn số ghế của trò đó
-      setSelectedGameVersionIds([game.gameVersionId]);
-      if (game.supportedFormats[0]) {
-        setSelectedFormat(game.supportedFormats[0]);
-      }
-      return;
-    }
+  const filteredGames = useMemo(
+    () =>
+      selectedCategory
+        ? allModeGames.filter((g) => matchesExperienceCategory(g, selectedCategory))
+        : [],
+    [allModeGames, selectedCategory],
+  );
 
-    setSelectedGameVersionIds((prev) =>
-      prev.includes(game.gameVersionId)
-        ? prev.filter((id) => id !== game.gameVersionId)
-        : [...prev, game.gameVersionId],
-    );
-  };
+  const selectedGames = useMemo(
+    () =>
+      selectedGameVersionIds
+        .map((id) => filteredGames.find((g) => g.gameVersionId === id))
+        .filter((g): g is GameCatalogItem => Boolean(g)),
+    [filteredGames, selectedGameVersionIds],
+  );
 
-  const handleSelectModeAndAdvance = (mode: PlayMode) => {
-    const descriptor = getPlayModeDescriptor(mode);
-    setSelectedFormat(descriptor.typicalFormats[0] ?? 'solo');
+  const primarySingleGame =
+    selectedCategory === 'duel_1v1' || selectedCategory === 'party_ffa'
+      ? (selectedGames[0] ?? filteredGames[0] ?? null)
+      : null;
+
+  const handleSelectCategory = (category: RoomExperienceCategory) => {
+    setSelectedCategory(category);
     setSelectedGameVersionIds([]);
-    if (mode !== selectedPlayMode) {
-      setIsLoadingGames(true);
-      setCatalogError(null);
-    }
-    setSelectedPlayMode(mode);
+    setIsDuelBracket(false);
+    setIsLoadingGames(true);
+    setCatalogError(null);
     setSubmitError(null);
     setStep(2);
   };
 
-  const selectedGames = catalogGames.filter((g) =>
-    selectedGameVersionIds.includes(g.gameVersionId),
-  );
-  const primaryHeadToHeadGame =
-    selectedPlayMode === 'head_to_head' ? (selectedGames[0] ?? catalogGames[0] ?? null) : null;
+  const handlePickGame = (game: GameCatalogItem) => {
+    if (selectedCategory === 'duel_1v1' || selectedCategory === 'party_ffa') {
+      setSelectedGameVersionIds([game.gameVersionId]);
+      if (selectedCategory === 'party_ffa') {
+        setPartySeatCount((prev) =>
+          Math.min(game.maxPlayers, Math.max(game.minPlayers, prev || game.maxPlayers)),
+        );
+      }
+      return;
+    }
 
-  // Head-to-head locks maxPlayers strictly to that game's table limit (Caro = 2, Cá Ngựa = 4)
-  const resolvedMaxPlayers =
-    selectedPlayMode === 'head_to_head'
-      ? (primaryHeadToHeadGame?.maxPlayers ?? 2)
-      : groupMaxPlayers;
+    setSelectedGameVersionIds((prev) => {
+      if (prev.includes(game.gameVersionId)) {
+        return prev.length > 1 ? prev.filter((id) => id !== game.gameVersionId) : prev;
+      }
+      return [...prev, game.gameVersionId];
+    });
+  };
+
+  const handleUpdateConfigField = (
+    gameVersionId: string,
+    field: GameConfigFieldDescriptor,
+    rawVal: string | number | boolean,
+  ) => {
+    let coerced: string | number | boolean = rawVal;
+    if (field.kind === 'number') {
+      coerced = Number(rawVal);
+    } else if (field.kind === 'select' && typeof field.defaultValue === 'number') {
+      coerced = Number(rawVal);
+    }
+    setGameConfigsByVersion((prev) => ({
+      ...prev,
+      [gameVersionId]: {
+        ...(prev[gameVersionId] ?? {}),
+        [field.key]: coerced,
+      },
+    }));
+  };
+
+  const resolvedMaxPlayers = useMemo(() => {
+    if (selectedCategory === 'duel_1v1') {
+      return isDuelBracket ? bracketMaxPlayers : 2;
+    }
+    if (selectedCategory === 'party_ffa' && primarySingleGame) {
+      return Math.min(
+        primarySingleGame.maxPlayers,
+        Math.max(primarySingleGame.minPlayers, partySeatCount),
+      );
+    }
+    return groupMaxPlayers;
+  }, [
+    bracketMaxPlayers,
+    groupMaxPlayers,
+    isDuelBracket,
+    partySeatCount,
+    primarySingleGame,
+    selectedCategory,
+  ]);
+
+  const partySeatChoices = useMemo(() => {
+    if (!primarySingleGame) return [2, 3, 4];
+    const list: number[] = [];
+    for (let s = primarySingleGame.minPlayers; s <= primarySingleGame.maxPlayers; s += 1) {
+      list.push(s);
+    }
+    return list;
+  }, [primarySingleGame]);
 
   const handleCreateSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setSubmitError(null);
 
-    if (!selectedPlayMode) {
-      setSubmitError('Bạn hãy chọn kiểu chơi ở Bước 1 trước nhé.');
+    if (!selectedCategory || !selectedPlayMode || !experienceDescriptor) {
+      setSubmitError('Bạn hãy chọn kiểu phòng ở Bước 1 trước nhé.');
       setStep(1);
       return;
     }
 
-    const fallbackRoomTitle = primaryHeadToHeadGame
-      ? `Bàn ${primaryHeadToHeadGame.name}`
-      : selectedGames[0]
-        ? `Phòng ${selectedGames[0].name}`
-        : 'Phòng Chơi Nhanh';
+    const gamesToSetup =
+      selectedGames.length > 0 ? selectedGames : filteredGames[0] ? [filteredGames[0]] : [];
+    if (gamesToSetup.length === 0) {
+      setSubmitError('Bạn hãy chọn ít nhất một trò chơi ở Bước 2 nhé.');
+      setStep(2);
+      return;
+    }
 
-    const finalRoomName = roomName.trim() || fallbackRoomTitle;
+    const fallbackTitle =
+      selectedCategory === 'duel_1v1' && primarySingleGame
+        ? isDuelBracket
+          ? `Giải ${primarySingleGame.name} (${resolvedMaxPlayers} người)`
+          : `Bàn ${primarySingleGame.name}`
+        : selectedCategory === 'party_ffa' && primarySingleGame
+          ? `Bàn ${primarySingleGame.name} (${resolvedMaxPlayers} ghế)`
+          : `Phòng ${gamesToSetup[0]!.name}`;
+
+    const initialStages: InitialRoomStageInput[] = gamesToSetup.map((g, idx) => ({
+      name:
+        selectedPlayMode === 'head_to_head'
+          ? isDuelBracket
+            ? `Nhánh Đấu Loại — ${g.name}`
+            : `Bàn ${g.name}`
+          : `Vòng ${idx + 1} — ${g.name}`,
+      gameVersionId: g.gameVersionId,
+      participantFormat: experienceDescriptor.defaultFormat,
+      durationSeconds: selectedPlayMode === 'head_to_head' ? 900 : stageDurationSeconds,
+      maxAttempts: selectedPlayMode === 'score_attack' ? scoreMaxAttempts : 1,
+      gameConfig: gameConfigsByVersion[g.gameVersionId] ?? g.defaultConfig,
+      ...(selectedPlayMode === 'score_attack' ? { scoreAggregation } : {}),
+      advancementRule:
+        selectedPlayMode === 'head_to_head'
+          ? { type: 'bracket_winner' as const }
+          : idx === gamesToSetup.length - 1
+            ? { type: 'top_n' as const, value: 1 }
+            : { type: 'top_percent' as const, value: 50 },
+    }));
 
     const parsed = CreateRoomRequestSchema.safeParse({
       playMode: selectedPlayMode,
-      name: finalRoomName,
+      name: roomName.trim() || fallbackTitle,
       hostDisplayName: hostNickname.trim() || undefined,
       description,
       visibility,
@@ -222,58 +387,39 @@ export function CreateRoomWizard() {
       maxPlayers: resolvedMaxPlayers,
       allowGuests: true,
       allowSpectators: selectedPlayMode === 'head_to_head' ? true : allowSpectators,
+      isBracket: selectedCategory === 'duel_1v1' ? isDuelBracket : false,
+      turnDurationSeconds,
+      initialStages,
     });
 
     if (!parsed.success) {
-      setSubmitError(parsed.error.issues[0]?.message ?? 'Thông tin phòng chưa hợp lệ.');
+      setSubmitError(parsed.error.issues[0]?.message ?? 'Thông tin cấu hình phòng chưa hợp lệ.');
       return;
     }
 
     setIsSubmitting(true);
     try {
       const created = await createRoom(parsed.data);
-      const gamesToSetup =
-        selectedGames.length > 0 ? selectedGames : catalogGames[0] ? [catalogGames[0]] : [];
-
-      if (created.tournamentId && gamesToSetup.length > 0) {
-        let idx = 1;
-        for (const gameMeta of gamesToSetup) {
-          await createTournamentStage(created.tournamentId, {
-            name:
-              selectedPlayMode === 'head_to_head'
-                ? `Bàn ${gameMeta.name}`
-                : `Vòng ${idx} — ${gameMeta.name}`,
-            gameVersionId: gameMeta.gameVersionId,
-            participantFormat: gameMeta.supportedFormats[0] ?? selectedFormat,
-            durationSeconds: selectedPlayMode === 'head_to_head' ? 900 : 180,
-            maxAttempts: selectedPlayMode === 'score_attack' ? 3 : 1,
-            gameConfig: {},
-          }).catch(() => undefined);
-          idx += 1;
-        }
-      }
       router.push(`/rooms/${created.id}`);
     } catch (err) {
-      if (err instanceof ApiClientError) {
-        setSubmitError(err.message);
-      } else {
-        setSubmitError('Chưa thể mở phòng lúc này, bạn thử lại nhé.');
-      }
+      setSubmitError(
+        err instanceof ApiClientError
+          ? err.message
+          : 'Chưa thể mở phòng lúc này, bạn vui lòng thử lại nhé.',
+      );
       setIsSubmitting(false);
     }
   };
 
-  const modeDescriptor = selectedPlayMode ? getPlayModeDescriptor(selectedPlayMode) : null;
-
   const stepItems = [
-    { stepNo: 1 as const, label: 'Chọn kiểu chơi' },
+    { stepNo: 1 as const, label: 'Chọn dòng game' },
     { stepNo: 2 as const, label: 'Chọn trò chơi' },
-    { stepNo: 3 as const, label: 'Mở bàn chơi ngay' },
+    { stepNo: 3 as const, label: 'Chỉnh luật & Mở bàn' },
   ];
 
   return (
     <div className="space-y-6">
-      {/* Thanh trạng thái chơi nhanh vs lưu lịch sử */}
+      {/* Thanh trạng thái khách vs tài khoản */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/70 px-4 py-3 text-xs">
         {viewer && !viewer.isGuest ? (
           <div className="flex items-center gap-2 text-emerald-200">
@@ -286,8 +432,8 @@ export function CreateRoomWizard() {
           <div className="flex items-center gap-2 text-slate-300">
             <Sparkles className="h-4 w-4 shrink-0 text-emerald-400" />
             <span>
-              <strong>Chơi ngay không cần lập tài khoản!</strong> Ai mở phòng người đó làm Chủ phòng
-              (chỉ lưu lịch sử khi đăng nhập).
+              <strong>Mở bàn ngay không cần tạo tài khoản!</strong> Thiếu người có thể thêm Bot AI
+              vào chơi cùng ngay trong sảnh.
             </span>
           </div>
         )}
@@ -298,17 +444,17 @@ export function CreateRoomWizard() {
             className="inline-flex items-center gap-1 font-semibold text-indigo-300 hover:text-white"
           >
             <History className="h-3.5 w-3.5" />
-            Đăng nhập nếu muốn lưu lịch sử
+            Đăng nhập để lưu lịch sử
           </Link>
         )}
       </div>
 
-      {/* Thanh 3 bước gọn nhẹ */}
+      {/* Thanh bước tiến trình */}
       <ol className="grid gap-2.5 sm:grid-cols-3">
         {stepItems.map((item) => {
           const isActive = step === item.stepNo;
           const isCompleted = step > item.stepNo;
-          const canJump = item.stepNo === 1 || (selectedPlayMode !== null && item.stepNo <= step);
+          const canJump = item.stepNo === 1 || selectedCategory !== null;
           return (
             <li key={item.stepNo}>
               <button
@@ -351,25 +497,25 @@ export function CreateRoomWizard() {
         </div>
       )}
 
-      {/* Bước 1 */}
+      {/* Bước 1: 4 thẻ trải nghiệm trực quan */}
       {step === 1 && (
         <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
           <div>
-            <h2 className="text-lg font-bold text-white">Bước 1: Bạn muốn chơi kiểu nào?</h2>
+            <h2 className="text-lg font-bold text-white">Bước 1: Chọn dòng trò chơi bạn muốn mở</h2>
             <p className="mt-1 text-xs text-slate-400">
-              Chọn một kiểu chơi để mở bàn cùng bạn bè ngay.
+              Mỗi dòng game được thiết kế bàn chơi, số ghế và bộ luật riêng chuẩn xác.
             </p>
           </div>
 
-          <div className="grid gap-4 md:grid-cols-3">
-            {PLAY_MODE_CATALOG.map((mode) => {
-              const Icon = MODE_ICONS[mode.playMode];
-              const isSelected = selectedPlayMode === mode.playMode;
+          <div className="grid gap-4 sm:grid-cols-2">
+            {ROOM_EXPERIENCE_CATEGORIES.map((cat) => {
+              const Icon = CATEGORY_ICONS[cat.category];
+              const isSelected = selectedCategory === cat.category;
               return (
                 <button
-                  key={mode.playMode}
+                  key={cat.category}
                   type="button"
-                  onClick={() => handleSelectModeAndAdvance(mode.playMode)}
+                  onClick={() => handleSelectCategory(cat.category)}
                   className={`flex flex-col justify-between rounded-2xl border p-5 text-left transition ${
                     isSelected
                       ? 'border-indigo-400 bg-indigo-500/15'
@@ -377,16 +523,21 @@ export function CreateRoomWizard() {
                   }`}
                 >
                   <div className="space-y-3">
-                    <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-300">
-                      <Icon className="h-5 w-5" />
-                    </span>
-                    <h3 className="text-base font-bold text-white">{mode.labelVi}</h3>
-                    <p className="text-xs leading-relaxed text-slate-300">{mode.summaryVi}</p>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-300">
+                        <Icon className="h-5 w-5" />
+                      </span>
+                      <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-0.5 text-[11px] font-bold text-indigo-200">
+                        {cat.badgeVi}
+                      </span>
+                    </div>
+                    <h3 className="text-base font-extrabold text-white">{cat.labelVi}</h3>
+                    <p className="text-xs leading-relaxed text-slate-300">{cat.summaryVi}</p>
                   </div>
 
-                  <div className="mt-5 flex items-center justify-between border-t border-slate-800 pt-3 text-xs font-semibold text-indigo-300">
-                    <span>Chọn kiểu này</span>
-                    <ArrowRight className="h-4 w-4" />
+                  <div className="mt-4 flex items-center justify-between border-t border-slate-800 pt-3 text-xs font-semibold text-indigo-300">
+                    <span>{cat.seatHintVi}</span>
+                    <ArrowRight className="h-4 w-4 shrink-0" />
                   </div>
                 </button>
               );
@@ -395,18 +546,18 @@ export function CreateRoomWizard() {
         </section>
       )}
 
-      {/* Bước 2 */}
-      {step === 2 && modeDescriptor && (
+      {/* Bước 2: Chọn game đúng dòng */}
+      {step === 2 && experienceDescriptor && (
         <section className="space-y-5 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-lg font-bold text-white">
-                Bước 2: Chọn trò chơi ({modeDescriptor.labelVi})
+                Bước 2: Chọn trò chơi ({experienceDescriptor.labelVi})
               </h2>
               <p className="mt-1 text-xs text-slate-400">
-                {selectedPlayMode === 'head_to_head'
-                  ? 'Chọn trò đối kháng bạn muốn mở bàn — số ghế chơi sẽ tự đặt chuẩn theo trò đó!'
-                  : 'Chọn một hoặc nhiều trò chơi cho các vòng thử thách.'}
+                {selectedCategory === 'duel_1v1' || selectedCategory === 'party_ffa'
+                  ? 'Chọn 1 trò chơi để mở bàn — ở bước sau bạn sẽ chỉnh số ghế & luật riêng của trò đó.'
+                  : 'Có thể chọn 1 trò chơi nhanh hoặc chọn nhiều trò để ghép chuỗi vòng đấu liên tiếp!'}
               </p>
             </div>
             <button
@@ -415,7 +566,7 @@ export function CreateRoomWizard() {
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              Đổi kiểu chơi
+              Đổi dòng game
             </button>
           </div>
 
@@ -428,10 +579,11 @@ export function CreateRoomWizard() {
             <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-200">
               {catalogError}
             </div>
-          ) : catalogGames.length > 0 ? (
+          ) : filteredGames.length > 0 ? (
             <div className="grid gap-3 sm:grid-cols-2">
-              {catalogGames.map((game) => {
+              {filteredGames.map((game) => {
                 const checked = selectedGameVersionIds.includes(game.gameVersionId);
+                const orderIndex = selectedGameVersionIds.indexOf(game.gameVersionId);
                 return (
                   <button
                     key={game.gameVersionId}
@@ -445,20 +597,29 @@ export function CreateRoomWizard() {
                   >
                     <div className="flex w-full items-center justify-between gap-2">
                       <span className="text-base font-extrabold text-white">{game.name}</span>
-                      {checked && (
-                        <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
-                          Đang chọn ✓
+                      {checked ? (
+                        <span className="shrink-0 whitespace-nowrap rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
+                          {selectedCategory === 'elimination' || selectedCategory === 'score_attack'
+                            ? `Vòng ${orderIndex + 1} ✓`
+                            : 'Đang chọn ✓'}
                         </span>
-                      )}
+                      ) : selectedCategory === 'elimination' ||
+                        selectedCategory === 'score_attack' ? (
+                        <span className="shrink-0 whitespace-nowrap rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 text-[11px] font-semibold text-slate-300">
+                          + Thêm vòng
+                        </span>
+                      ) : null}
                     </div>
                     {game.description && (
                       <p className="text-xs leading-relaxed text-slate-300">{game.description}</p>
                     )}
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
                       <span className="rounded-md bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-indigo-300">
-                        {selectedPlayMode === 'head_to_head'
-                          ? describeGameSeatRule(game)
-                          : PARTICIPANT_FORMAT_LABELS[game.supportedFormats[0] ?? 'solo']}
+                        {selectedCategory === 'duel_1v1'
+                          ? '1 chọi 1 · Hỗ trợ Bàn 2 người & Giải nhánh'
+                          : selectedCategory === 'party_ffa'
+                            ? `Bàn từ ${game.minPlayers} đến ${game.maxPlayers} ghế`
+                            : 'Thi đấu đồng loạt cá nhân'}
                       </span>
                     </div>
                   </button>
@@ -467,47 +628,40 @@ export function CreateRoomWizard() {
             </div>
           ) : (
             <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-5 text-sm text-slate-300">
-              Chưa có trò chơi nào cho kiểu này.
+              Chưa có trò chơi nào cho dòng này.
             </div>
           )}
 
           <div className="flex justify-end pt-2">
             <button
               type="button"
+              disabled={selectedGames.length === 0}
               onClick={() => setStep(3)}
-              className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-extrabold text-slate-950 transition hover:bg-emerald-400"
+              className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-extrabold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
             >
-              Tiếp tục mở bàn
+              Tiếp tục chỉnh luật &amp; mở bàn
               <ArrowRight className="h-4 w-4" />
             </button>
           </div>
         </section>
       )}
 
-      {/* Bước 3: Mở bàn chơi ngay — KHÔNG cần đăng nhập, KHÔNG hỏi số người cho Đối kháng */}
-      {step === 3 && selectedPlayMode && (
+      {/* Bước 3: Chỉnh luật riêng đúng game & Mở bàn */}
+      {step === 3 && selectedCategory && experienceDescriptor && (
         <form
           onSubmit={(e) => void handleCreateSubmit(e)}
-          className="space-y-5 rounded-2xl border border-slate-800 bg-slate-900/70 p-6"
+          className="space-y-6 rounded-2xl border border-slate-800 bg-slate-900/70 p-6"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-lg font-bold text-white">Bước 3: Mở bàn chơi ngay</h2>
+              <h2 className="text-lg font-bold text-white">
+                Bước 3: Thiết lập bàn chơi &amp; Luật riêng
+              </h2>
               <p className="mt-1 text-xs text-slate-400">
-                {primaryHeadToHeadGame ? (
-                  <>
-                    Trò chơi:{' '}
-                    <strong className="text-emerald-300">{primaryHeadToHeadGame.name}</strong> ·{' '}
-                    <span>{describeGameSeatRule(primaryHeadToHeadGame)}</span>
-                  </>
-                ) : (
-                  <>
-                    Kiểu chơi:{' '}
-                    <strong className="text-indigo-300">
-                      {PLAY_MODE_LABELS[selectedPlayMode]}
-                    </strong>
-                  </>
-                )}
+                {experienceDescriptor.labelVi} ·{' '}
+                <strong className="text-emerald-300">
+                  {selectedGames.map((g) => g.name).join(' → ')}
+                </strong>
               </p>
             </div>
             <button
@@ -520,177 +674,479 @@ export function CreateRoomWizard() {
             </button>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2">
-            {/* Tên người tạo phòng (tùy chọn — bỏ trống tự lấy User + số ngẫu nhiên) */}
-            {(!viewer || viewer.isGuest) && (
-              <div>
-                <label htmlFor="host-nickname" className="block text-xs font-medium text-slate-300">
-                  Tên của bạn trong phòng (tùy chọn)
-                </label>
-                <input
-                  id="host-nickname"
-                  type="text"
-                  maxLength={32}
-                  placeholder="Để trống sẽ tự đặt User + số ngẫu nhiên"
-                  value={hostNickname}
-                  onChange={(e) => setHostNickname(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-indigo-400"
-                />
-              </div>
-            )}
-
-            <div className={viewer && !viewer.isGuest ? 'sm:col-span-2' : ''}>
-              <label htmlFor="room-name" className="block text-xs font-medium text-slate-300">
-                Tên bàn chơi / phòng chơi (bỏ trống sẽ tự đặt đẹp)
-              </label>
-              <input
-                id="room-name"
-                type="text"
-                maxLength={120}
-                placeholder={
-                  primaryHeadToHeadGame
-                    ? `VD: Bàn ${primaryHeadToHeadGame.name} Vui Vẻ`
-                    : 'VD: Đua Top Cùng Hội Bạn'
-                }
-                value={roomName}
-                onChange={(e) => setRoomName(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-indigo-400"
-              />
+          {isLoadingGames ? (
+            <div className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/60 p-5 text-sm text-slate-300">
+              <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
+              Đang chuẩn bị cấu hình trò chơi...
             </div>
-
-            {selectedPlayMode === 'head_to_head' && primaryHeadToHeadGame ? (
-              <div className="sm:col-span-2 flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-200">
-                <Users className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-                <div>
-                  <p className="font-extrabold">
-                    {primaryHeadToHeadGame.minPlayers === primaryHeadToHeadGame.maxPlayers
-                      ? `${primaryHeadToHeadGame.name}: Bàn cố định đúng ${primaryHeadToHeadGame.maxPlayers} ghế chơi`
-                      : `${primaryHeadToHeadGame.name}: Bàn từ ${primaryHeadToHeadGame.minPlayers} đến ${primaryHeadToHeadGame.maxPlayers} ghế chơi`}
-                  </p>
-                  <p className="mt-0.5 text-emerald-100/85">
-                    {primaryHeadToHeadGame.minPlayers === 2 &&
-                    primaryHeadToHeadGame.maxPlayers === 4
-                      ? 'Có 2 người hoặc 3 người là bấm chơi luôn được, đủ 4 người thì khóa ghế. Bạn nào vào sau khi đang đánh sẽ tự động ngồi xem và vào chơi ở ván tiếp theo!'
-                      : 'Đủ 2 người là bắt đầu đánh ngay. Bạn nào vào sau khi bàn đang chơi sẽ tự động ngồi xem trực tiếp, hết ván có thể đổi ghế vào chơi!'}
-                  </p>
+          ) : (
+            <>
+              {/* Khối 1: Số ghế / Thể thức khớp đúng từng dòng game */}
+              <div className="space-y-4 rounded-2xl border border-indigo-500/30 bg-slate-950/75 p-4 sm:p-5">
+                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-indigo-300">
+                  <Users className="h-4 w-4" />
+                  <span>Cấu hình số ghế &amp; Nhịp thi đấu</span>
                 </div>
+
+                {selectedCategory === 'duel_1v1' && (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="sm:col-span-2 grid gap-2.5 sm:grid-cols-2">
+                      <button
+                        type="button"
+                        onClick={() => setIsDuelBracket(false)}
+                        className={`rounded-xl border p-3.5 text-left transition ${
+                          !isDuelBracket
+                            ? 'border-emerald-400 bg-emerald-500/15 text-white'
+                            : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <p className="text-xs font-extrabold">Bàn Tay Đôi (Đúng 2 ghế chơi)</p>
+                        <p className="mt-1 text-[11px] text-slate-300">
+                          Vào đủ 2 người chiến ngay, có thể gọi Bot AI. Bạn vào sau ngồi xem trực
+                          tiếp chờ đổi ghế!
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setIsDuelBracket(true)}
+                        className={`rounded-xl border p-3.5 text-left transition ${
+                          isDuelBracket
+                            ? 'border-indigo-400 bg-indigo-500/15 text-white'
+                            : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <p className="text-xs font-extrabold">Giải Đấu Chia Nhánh (4–32 người)</p>
+                        <p className="mt-1 text-[11px] text-slate-300">
+                          Hệ thống tự chia cặp 1v1 loại trực tiếp từng vòng cho tới trận Chung kết!
+                        </p>
+                      </button>
+                    </div>
+
+                    {isDuelBracket && (
+                      <div>
+                        <span className="block text-xs font-medium text-slate-300">
+                          Quy mô nhánh đấu tối đa
+                        </span>
+                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          {BRACKET_PRESETS.map((n) => (
+                            <button
+                              key={n}
+                              type="button"
+                              onClick={() => setBracketMaxPlayers(n)}
+                              className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+                                bracketMaxPlayers === n
+                                  ? 'border-indigo-400 bg-indigo-500 text-white'
+                                  : 'border-slate-700 bg-slate-900 text-slate-300'
+                              }`}
+                            >
+                              {n} người
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div>
+                      <span className="block text-xs font-medium text-slate-300">
+                        Thời gian suy nghĩ mỗi nước
+                      </span>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {TURN_TIME_OPTIONS.map((sec) => (
+                          <button
+                            key={sec}
+                            type="button"
+                            onClick={() => setTurnDurationSeconds(sec)}
+                            className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+                              turnDurationSeconds === sec
+                                ? 'border-emerald-400 bg-emerald-500 text-slate-950'
+                                : 'border-slate-700 bg-slate-900 text-slate-300'
+                            }`}
+                          >
+                            {sec} giây
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {selectedCategory === 'party_ffa' && primarySingleGame && (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <span className="block text-xs font-medium text-slate-300">
+                        Số ghế ngồi trên bàn ({primarySingleGame.minPlayers}–
+                        {primarySingleGame.maxPlayers} người)
+                      </span>
+                      <div className="mt-1.5 flex flex-wrap gap-2">
+                        {partySeatChoices.map((seats) => (
+                          <button
+                            key={seats}
+                            type="button"
+                            onClick={() => setPartySeatCount(seats)}
+                            className={`rounded-xl border px-3.5 py-2 text-xs font-extrabold transition ${
+                              resolvedMaxPlayers === seats
+                                ? 'border-emerald-400 bg-emerald-500 text-slate-950'
+                                : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-600'
+                            }`}
+                          >
+                            {seats} ghế
+                          </button>
+                        ))}
+                      </div>
+                      <p className="mt-1.5 text-[11px] text-slate-400">
+                        Đủ tối thiểu {primarySingleGame.minPlayers} người (hoặc thêm Bot AI) là bắt
+                        đầu chơi được ngay!
+                      </p>
+                    </div>
+
+                    {primarySingleGame.gameKey !== 'draw-and-guess' && (
+                      <div>
+                        <span className="block text-xs font-medium text-slate-300">
+                          Thời gian mỗi lượt (Hết giờ tự đi/rút bài chống kẹt bàn)
+                        </span>
+                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          {TURN_TIME_OPTIONS.map((sec) => (
+                            <button
+                              key={sec}
+                              type="button"
+                              onClick={() => setTurnDurationSeconds(sec)}
+                              className={`rounded-lg border px-3 py-2 text-xs font-bold transition ${
+                                turnDurationSeconds === sec
+                                  ? 'border-indigo-400 bg-indigo-500 text-white'
+                                  : 'border-slate-700 bg-slate-900 text-slate-300'
+                              }`}
+                            >
+                              {sec}s / lượt
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(selectedCategory === 'elimination' || selectedCategory === 'score_attack') && (
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    <div>
+                      <span className="block text-xs font-medium text-slate-300">
+                        Số người chơi tối đa
+                      </span>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {GROUP_PRESETS.map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setGroupMaxPlayers(preset)}
+                            className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${
+                              groupMaxPlayers === preset
+                                ? 'border-indigo-400 bg-indigo-500 text-white'
+                                : 'border-slate-700 bg-slate-900 text-slate-300'
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="wizard-stage-duration"
+                        className="block text-xs font-medium text-slate-300"
+                      >
+                        Thời lượng mỗi vòng
+                      </label>
+                      <select
+                        id="wizard-stage-duration"
+                        value={stageDurationSeconds}
+                        onChange={(e) => setStageDurationSeconds(Number(e.target.value))}
+                        className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-white outline-none focus:border-indigo-400"
+                      >
+                        <option value={90}>1 phút 30 giây (Siêu tốc)</option>
+                        <option value={180}>3 phút (Tiêu chuẩn)</option>
+                        <option value={300}>5 phút (Thong thả)</option>
+                      </select>
+                    </div>
+
+                    {selectedCategory === 'score_attack' && (
+                      <div>
+                        <label
+                          htmlFor="wizard-score-attempts"
+                          className="block text-xs font-medium text-slate-300"
+                        >
+                          Số lượt thử &amp; Cách lấy điểm
+                        </label>
+                        <div className="mt-1.5 flex gap-2">
+                          <select
+                            id="wizard-score-attempts"
+                            value={scoreMaxAttempts}
+                            onChange={(e) => setScoreMaxAttempts(Number(e.target.value))}
+                            className="w-1/2 rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs font-semibold text-white outline-none focus:border-indigo-400"
+                          >
+                            <option value={1}>1 lượt</option>
+                            <option value={3}>3 lượt</option>
+                            <option value={5}>5 lượt</option>
+                          </select>
+                          <select
+                            aria-label="Cách tổng hợp điểm"
+                            value={scoreAggregation}
+                            onChange={(e) =>
+                              setScoreAggregation(e.target.value === 'sum' ? 'sum' : 'best')
+                            }
+                            className="w-1/2 rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs font-semibold text-white outline-none focus:border-indigo-400"
+                          >
+                            <option value="best">Lấy cao nhất</option>
+                            <option value="sum">Cộng tổng</option>
+                          </select>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
-            ) : (
-              <div>
-                <label
-                  htmlFor="room-max-players"
-                  className="block text-xs font-medium text-slate-300"
-                >
-                  Số người chơi tối đa
-                </label>
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  {GROUP_PRESETS.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => setGroupMaxPlayers(preset)}
-                      className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${
-                        groupMaxPlayers === preset
-                          ? 'border-indigo-400 bg-indigo-500 text-white'
-                          : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-600'
-                      }`}
+
+              {/* Khối 2: Luật riêng động của từng trò chơi đã chọn */}
+              {selectedGames.some((g) => g.uiConfigFields.length > 0) && (
+                <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-950/65 p-4 sm:p-5">
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-300">
+                    <Settings2 className="h-4 w-4" />
+                    <span>Tùy chỉnh luật riêng của trò chơi</span>
+                  </div>
+
+                  <div className="space-y-4">
+                    {selectedGames.map((game) => {
+                      if (game.uiConfigFields.length === 0) return null;
+                      const currentCfg = gameConfigsByVersion[game.gameVersionId] ?? {};
+                      return (
+                        <div key={game.gameVersionId} className="space-y-3">
+                          {selectedGames.length > 1 && (
+                            <p className="text-xs font-bold text-indigo-200">{game.name}</p>
+                          )}
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            {game.uiConfigFields.map((field) => {
+                              const rawVal = currentCfg[field.key] ?? field.defaultValue;
+                              if (field.kind === 'boolean') {
+                                return (
+                                  <label
+                                    key={field.key}
+                                    className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-800 bg-slate-900/80 p-3 text-xs text-slate-200"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(rawVal)}
+                                      onChange={(e) =>
+                                        handleUpdateConfigField(
+                                          game.gameVersionId,
+                                          field,
+                                          e.target.checked,
+                                        )
+                                      }
+                                      className="mt-0.5 h-4 w-4 rounded border-slate-600 accent-emerald-500"
+                                    />
+                                    <div>
+                                      <span className="font-bold text-white">{field.labelVi}</span>
+                                      {field.hintVi && (
+                                        <p className="mt-0.5 text-[11px] text-slate-400">
+                                          {field.hintVi}
+                                        </p>
+                                      )}
+                                    </div>
+                                  </label>
+                                );
+                              }
+
+                              if (field.kind === 'select' && field.options) {
+                                return (
+                                  <div key={field.key}>
+                                    <label className="block text-xs font-medium text-slate-300">
+                                      {field.labelVi}
+                                    </label>
+                                    <select
+                                      value={String(rawVal)}
+                                      onChange={(e) =>
+                                        handleUpdateConfigField(
+                                          game.gameVersionId,
+                                          field,
+                                          e.target.value,
+                                        )
+                                      }
+                                      className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-white outline-none focus:border-indigo-400"
+                                    >
+                                      {field.options.map((opt) => (
+                                        <option key={String(opt.value)} value={String(opt.value)}>
+                                          {opt.labelVi}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    {field.hintVi && (
+                                      <p className="mt-1 text-[11px] text-slate-400">
+                                        {field.hintVi}
+                                      </p>
+                                    )}
+                                  </div>
+                                );
+                              }
+
+                              return (
+                                <div key={field.key}>
+                                  <label className="block text-xs font-medium text-slate-300">
+                                    {field.labelVi}
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={field.min}
+                                    max={field.max}
+                                    step={field.step ?? 1}
+                                    value={Number(rawVal)}
+                                    onChange={(e) =>
+                                      handleUpdateConfigField(
+                                        game.gameVersionId,
+                                        field,
+                                        Number(e.target.value),
+                                      )
+                                    }
+                                    className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-white outline-none focus:border-indigo-400"
+                                  />
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Khối 3: Thông tin phòng & quyền truy cập */}
+              <div className="grid gap-4 sm:grid-cols-2">
+                {(!viewer || viewer.isGuest) && (
+                  <div>
+                    <label
+                      htmlFor="host-nickname"
+                      className="block text-xs font-medium text-slate-300"
                     >
-                      {preset}
-                    </button>
-                  ))}
+                      Biệt danh Chủ phòng của bạn (tùy chọn)
+                    </label>
+                    <input
+                      id="host-nickname"
+                      type="text"
+                      maxLength={32}
+                      placeholder="Để trống sẽ tự đặt User ngẫu nhiên"
+                      value={hostNickname}
+                      onChange={(e) => setHostNickname(e.target.value)}
+                      className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-indigo-400"
+                    />
+                  </div>
+                )}
+
+                <div className={viewer && !viewer.isGuest ? 'sm:col-span-2' : ''}>
+                  <label htmlFor="room-name" className="block text-xs font-medium text-slate-300">
+                    Tên bàn chơi / phòng chơi (bỏ trống sẽ tự đặt đẹp)
+                  </label>
                   <input
-                    id="room-max-players"
-                    type="number"
-                    min={2}
-                    max={1000}
-                    required
-                    value={groupMaxPlayers}
-                    onChange={(e) => setGroupMaxPlayers(Math.max(2, Number(e.target.value) || 2))}
-                    className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white outline-none transition focus:border-indigo-400"
+                    id="room-name"
+                    type="text"
+                    maxLength={120}
+                    placeholder={
+                      primarySingleGame
+                        ? `VD: Bàn ${primarySingleGame.name} Tối Nay`
+                        : 'VD: Đấu Trường Cuối Tuần'
+                    }
+                    value={roomName}
+                    onChange={(e) => setRoomName(e.target.value)}
+                    className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-indigo-400"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="room-visibility"
+                    className="block text-xs font-medium text-slate-300"
+                  >
+                    Hiển thị phòng
+                  </label>
+                  <select
+                    id="room-visibility"
+                    value={visibility}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setVisibility(val === 'public' || val === 'unlisted' ? val : 'private');
+                    }}
+                    className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-indigo-400"
+                  >
+                    <option value="public">Công khai (hiện trên Sảnh Phòng Đang Mở)</option>
+                    <option value="unlisted">Ẩn khỏi sảnh (chỉ ai có link / mã mới thấy)</option>
+                    <option value="private">Phòng kín riêng tư</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="room-password"
+                    className="block text-xs font-medium text-slate-300"
+                  >
+                    Mật khẩu bàn (bỏ trống nếu mở tự do)
+                  </label>
+                  <input
+                    id="room-password"
+                    type="password"
+                    minLength={4}
+                    maxLength={128}
+                    autoComplete="new-password"
+                    placeholder="Để trống cho bạn bè vào 1 chạm"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-indigo-400"
+                  />
+                </div>
+
+                {selectedPlayMode !== 'head_to_head' && (
+                  <label className="sm:col-span-2 flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 text-xs text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={allowSpectators}
+                      onChange={(e) => setAllowSpectators(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-600 accent-indigo-500"
+                    />
+                    <Eye className="h-4 w-4 shrink-0 text-indigo-300" />
+                    <span>Cho phép Khán giả vào xem bảng xếp hạng trực tiếp</span>
+                  </label>
+                )}
+
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="room-description"
+                    className="block text-xs font-medium text-slate-300"
+                  >
+                    Lời nhắn sảnh phòng (tùy chọn)
+                  </label>
+                  <input
+                    id="room-description"
+                    type="text"
+                    maxLength={200}
+                    placeholder="VD: Vào đủ làm 3 ván nhé anh em!"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white outline-none transition focus:border-indigo-400"
                   />
                 </div>
               </div>
-            )}
-
-            <div>
-              <label htmlFor="room-visibility" className="block text-xs font-medium text-slate-300">
-                Quyền vào phòng
-              </label>
-              <select
-                id="room-visibility"
-                value={visibility}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setVisibility(val === 'public' || val === 'unlisted' ? val : 'private');
-                }}
-                className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-indigo-400"
-              >
-                <option value="public">Công khai (ai có link/mã đều vào được)</option>
-                <option value="unlisted">Vào bằng mã phòng</option>
-                <option value="private">Phòng kín</option>
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="room-password" className="block text-xs font-medium text-slate-300">
-                Mật khẩu bàn (bỏ trống nếu không khóa)
-              </label>
-              <input
-                id="room-password"
-                type="password"
-                minLength={4}
-                maxLength={128}
-                autoComplete="new-password"
-                placeholder="Để trống cho bạn bè vào nhanh"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-indigo-400"
-              />
-            </div>
-
-            {selectedPlayMode !== 'head_to_head' && (
-              <label className="sm:col-span-2 flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 text-sm text-slate-200">
-                <input
-                  type="checkbox"
-                  checked={allowSpectators}
-                  onChange={(e) => setAllowSpectators(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-600 accent-indigo-500"
-                />
-                <Eye className="h-4 w-4 shrink-0 text-indigo-300" />
-                <span>Cho phép người ngoài vào xem bảng xếp hạng trực tiếp</span>
-              </label>
-            )}
-
-            <div className="sm:col-span-2">
-              <label
-                htmlFor="room-description"
-                className="block text-xs font-medium text-slate-300"
-              >
-                Lời nhắn ngắn (tùy chọn)
-              </label>
-              <input
-                id="room-description"
-                type="text"
-                maxLength={200}
-                placeholder="VD: Ai thua khao nước nhé!"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white outline-none transition focus:border-indigo-400"
-              />
-            </div>
-          </div>
+            </>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-4">
             <p className="text-xs text-slate-400">
-              Bấm nút bên phải là có ngay Mã phòng &amp; Link gửi bạn bè vào chiến luôn!
+              Mở bàn xong có sẵn Mã mời, Link 1 chạm và nút thêm Bot AI trong sảnh!
             </p>
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || isLoadingGames}
               className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-6 py-3 text-sm font-extrabold text-slate-950 shadow-sm transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-              Mở phòng ngay!
+              Mở bàn chơi ngay!
             </button>
           </div>
         </form>

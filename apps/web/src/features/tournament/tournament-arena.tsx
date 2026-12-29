@@ -3,6 +3,7 @@
 import type {
   AdvancementRule,
   GameCatalogItem,
+  MatchPrivateStateEvent,
   MatchView,
   PlayerAttemptView,
   PlayerIdentity,
@@ -28,10 +29,16 @@ import {
 import { memo, type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import type { Socket } from 'socket.io-client';
 import { CaroBoard } from '@/features/games/caro-board';
+import { BlockBlastGame } from '@/features/games/block-blast-game';
 import { CoCaNguaBoard } from '@/features/games/co-ca-ngua-board';
+import { DrawAndGuessBoard } from '@/features/games/draw-and-guess-board';
+import { ExplodingKittensBoard } from '@/features/games/exploding-kittens-board';
+import { UnoBoard } from '@/features/games/uno-board';
 import { FlappyBirdCanvas } from '@/features/games/flappy-bird-canvas';
 import { PikachuGame } from '@/features/games/pikachu-game';
 import { SlidingPuzzleGame } from '@/features/games/sliding-puzzle-game';
+import { CountdownOverlay } from '@/features/tournament/countdown-overlay';
+import { playWinFanfare } from '@/lib/sound-effects';
 import {
   ApiClientError,
   createTournamentStage,
@@ -47,11 +54,13 @@ import {
   submitStageAttempt,
 } from '@/lib/api-client';
 import { STAGE_STATUS_LABELS } from '@/lib/labels';
+import { recordServerNow, useServerCountdownSeconds } from '@/lib/server-clock';
 
 interface TournamentArenaProps {
   readonly snapshot: RoomSnapshot;
   readonly viewer: PlayerIdentity | null;
   readonly socket: Socket | null;
+  readonly reconnectNonce: number;
   readonly onSnapshotRefresh: () => Promise<void>;
 }
 
@@ -72,19 +81,7 @@ const StageCountdownBadge = memo(function StageCountdownBadge({
 }: {
   readonly deadlineIso: string;
 }) {
-  const [remainingSeconds, setRemainingSeconds] = useState<number>(() =>
-    Math.max(0, Math.ceil((new Date(deadlineIso).getTime() - Date.now()) / 1000)),
-  );
-
-  useEffect(() => {
-    const deadlineMs = new Date(deadlineIso).getTime();
-    const tick = () => {
-      const diffSec = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
-      setRemainingSeconds((prev) => (prev === diffSec ? prev : diffSec));
-    };
-    const timer = setInterval(tick, 1000);
-    return () => clearInterval(timer);
-  }, [deadlineIso]);
+  const remainingSeconds = useServerCountdownSeconds(deadlineIso);
 
   return (
     <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 font-mono text-xs font-bold text-amber-200">
@@ -94,10 +91,11 @@ const StageCountdownBadge = memo(function StageCountdownBadge({
   );
 });
 
-export function TournamentArena({
+export const TournamentArena = memo(function TournamentArena({
   snapshot,
   viewer,
   socket,
+  reconnectNonce,
   onSnapshotRefresh,
 }: TournamentArenaProps) {
   const { room, tournament, currentStage } = snapshot;
@@ -134,6 +132,7 @@ export function TournamentArena({
   // Stage lifecycle actions
   const [isStartingStage, setIsStartingStage] = useState(false);
   const [isFinalizingStage, setIsFinalizingStage] = useState(false);
+  const [deletingStageId, setDeletingStageId] = useState<string | null>(null);
   const [isRematching, setIsRematching] = useState(false);
   const [arenaMessage, setArenaMessage] = useState<{
     readonly kind: 'success' | 'error';
@@ -142,14 +141,73 @@ export function TournamentArena({
 
   // Live Gameplay State
   const [matches, setMatches] = useState<readonly MatchView[]>([]);
+  const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
 
   const [mySession, setMySession] = useState<PlayerStageSessionView | null>(null);
+  const [loadedSessionStageId, setLoadedSessionStageId] = useState<string | null>(null);
   const [activeAttempt, setActiveAttempt] = useState<PlayerAttemptView | null>(null);
   const [isStartingAttempt, setIsStartingAttempt] = useState(false);
   const [isSubmittingAttempt, setIsSubmittingAttempt] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const [leaderboard, setLeaderboard] = useState<StageLeaderboardView | null>(null);
   const matchesCountRef = useRef(0);
+  const activeStageIdRef = useRef<string | null>(null);
+  const finalBoardStageRef = useRef<string | null>(null);
+  const privateStateVerRef = useRef<Map<string, number>>(new Map());
+  const pendingPrivateStateRef = useRef<
+    Map<
+      string,
+      {
+        readonly stateVersion: number;
+        readonly myPrivateState: MatchPrivateStateEvent['myPrivateState'];
+      }
+    >
+  >(new Map());
+  const pendingSubmitRef = useRef<{
+    readonly attemptId: string;
+    readonly stageId: string;
+    readonly idempotencyKey: string;
+    readonly submission: Record<string, unknown>;
+  } | null>(null);
+  const fanfareTournamentRef = useRef<string | null>(null);
+
+  const mergeMatchListMonotonic = useCallback(
+    (prev: readonly MatchView[], incoming: readonly MatchView[]): MatchView[] => {
+      const prevById = new Map(prev.map((m) => [m.matchId, m]));
+      return incoming.map((inc) => {
+        const cur = prevById.get(inc.matchId);
+        if (cur && inc.stateVersion < cur.stateVersion) {
+          return cur;
+        }
+        const buffered = pendingPrivateStateRef.current.get(inc.matchId);
+        let resolvedPrivate = inc.myPrivateState ?? cur?.myPrivateState ?? null;
+        if (buffered && buffered.stateVersion >= inc.stateVersion) {
+          resolvedPrivate = buffered.myPrivateState;
+          privateStateVerRef.current.set(inc.matchId, buffered.stateVersion);
+          pendingPrivateStateRef.current.delete(inc.matchId);
+        } else if (inc.myPrivateState !== null) {
+          privateStateVerRef.current.set(inc.matchId, inc.stateVersion);
+        }
+        return {
+          ...inc,
+          myPrivateState: resolvedPrivate,
+        };
+      });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (
+      tournament?.status === 'completed' &&
+      tournament.id &&
+      fanfareTournamentRef.current !== tournament.id
+    ) {
+      fanfareTournamentRef.current = tournament.id;
+      playWinFanfare();
+    }
+  }, [tournament?.id, tournament?.status]);
 
   useEffect(() => {
     matchesCountRef.current = matches.length;
@@ -171,10 +229,14 @@ export function TournamentArena({
     return () => controller.abort();
   }, [room.playMode, shouldLoadGames]);
 
-  // Load stage matches / player session / leaderboard whenever activeStage changes
+  // Load stage matches / player session / leaderboard whenever activeStage changes or socket reconnects
   const activeStageId = activeStage?.id ?? null;
   const activeStageStatus = activeStage?.status ?? null;
   const viewerId = viewer?.id ?? null;
+
+  useEffect(() => {
+    activeStageIdRef.current = activeStageId;
+  }, [activeStageId]);
 
   useEffect(() => {
     if (!activeStageId || !activeStageStatus) return;
@@ -194,8 +256,12 @@ export function TournamentArena({
             fetchStageMatches(activeStageId, controller.signal),
             boardPromise,
           ]);
-          setMatches(matchList);
-          if (board) setLeaderboard(board);
+          if (controller.signal.aborted) return;
+          setMatches((prev) => mergeMatchListMonotonic(prev, matchList));
+          if (board) {
+            if (board.isFinal) finalBoardStageRef.current = board.stageId;
+            setLeaderboard(board);
+          }
         } else {
           const [sess, board] = await Promise.all([
             !isSpectator && viewerId
@@ -203,26 +269,52 @@ export function TournamentArena({
               : Promise.resolve(null),
             boardPromise,
           ]);
-          if (sess) {
-            setMySession(sess);
-            const unfinished = sess.attempts.find((a) => a.status === 'started') ?? null;
-            setActiveAttempt(unfinished);
+          if (controller.signal.aborted) return;
+          setMySession(sess);
+          setActiveAttempt(
+            sess ? (sess.attempts.find((a) => a.status === 'started') ?? null) : null,
+          );
+          setLoadedSessionStageId(activeStageId);
+          if (board) {
+            if (board.isFinal) finalBoardStageRef.current = board.stageId;
+            setLeaderboard(board);
           }
-          if (board) setLeaderboard(board);
         }
       } catch {
-        // Ignore transient fetch errors
+        if (!controller.signal.aborted && room.playMode !== 'head_to_head') {
+          setLoadedSessionStageId(activeStageId);
+        }
       }
     })();
 
     return () => controller.abort();
-  }, [activeStageId, activeStageStatus, isSpectator, room.playMode, viewerId]);
+  }, [
+    activeStageId,
+    activeStageStatus,
+    isSpectator,
+    mergeMatchListMonotonic,
+    reconnectNonce,
+    room.playMode,
+    viewerId,
+  ]);
 
-  // Listen to live Socket.IO gameplay & stage events
+  // Listen to live Socket.IO gameplay & stage events without tearing down on stage tab switches
   useEffect(() => {
     if (!socket) return;
 
     const onStageStarted = (started: StageBrief) => {
+      setMatches([]);
+      setSelectedMatchId(null);
+      setMySession(null);
+      setLoadedSessionStageId(null);
+      setActiveAttempt(null);
+      setLeaderboard(null);
+      setSubmitError(null);
+      setArenaMessage(null);
+      pendingSubmitRef.current = null;
+      privateStateVerRef.current.clear();
+      pendingPrivateStateRef.current.clear();
+      finalBoardStageRef.current = null;
       setSelectedStageId(started.id);
       void onSnapshotRefresh();
     };
@@ -230,32 +322,85 @@ export function TournamentArena({
     const onStageCompleted = () => {
       setActiveAttempt(null);
       void onSnapshotRefresh();
-      if (activeStageId) {
-        void fetchStageLeaderboard(activeStageId)
-          .then((b) => setLeaderboard(b))
+      const curStageId = activeStageIdRef.current;
+      if (curStageId && finalBoardStageRef.current !== curStageId) {
+        void fetchStageLeaderboard(curStageId)
+          .then((b) => {
+            if (b.isFinal) finalBoardStageRef.current = b.stageId;
+            setLeaderboard(b);
+          })
           .catch(() => undefined);
       }
     };
 
     const onMatchState = (updated: MatchView) => {
+      recordServerNow(updated.serverNow);
+      const buffered = pendingPrivateStateRef.current.get(updated.matchId);
+      let resolvedPrivate = updated.myPrivateState;
+      if (buffered && buffered.stateVersion >= updated.stateVersion) {
+        resolvedPrivate = buffered.myPrivateState;
+        privateStateVerRef.current.set(updated.matchId, buffered.stateVersion);
+        pendingPrivateStateRef.current.delete(updated.matchId);
+      }
+
       setMatches((prev) => {
         const exists = prev.some((m) => m.matchId === updated.matchId);
-        return exists
-          ? prev.map((m) => (m.matchId === updated.matchId ? updated : m))
-          : [...prev, updated];
+        if (!exists) {
+          return [...prev, { ...updated, myPrivateState: resolvedPrivate }];
+        }
+        return prev.map((m) => {
+          if (m.matchId !== updated.matchId) return m;
+          if (updated.stateVersion < m.stateVersion) return m;
+          return {
+            ...updated,
+            // Preserve viewer's private hand delivered on the separate player:{id} channel
+            myPrivateState: resolvedPrivate ?? m.myPrivateState,
+          };
+        });
+      });
+    };
+
+    const onMatchPrivateState = (evt: MatchPrivateStateEvent) => {
+      const prevPrivVer = privateStateVerRef.current.get(evt.matchId) ?? -1;
+      if (evt.stateVersion < prevPrivVer) {
+        return;
+      }
+      privateStateVerRef.current.set(evt.matchId, evt.stateVersion);
+      setMatches((prev) => {
+        const found = prev.some((m) => m.matchId === evt.matchId);
+        if (!found) {
+          pendingPrivateStateRef.current.set(evt.matchId, {
+            stateVersion: evt.stateVersion,
+            myPrivateState: evt.myPrivateState,
+          });
+          return prev;
+        }
+        return prev.map((m) => {
+          if (m.matchId !== evt.matchId) {
+            return m;
+          }
+          return {
+            ...m,
+            myPrivateState: evt.myPrivateState,
+          };
+        });
       });
     };
 
     const onMatchCompleted = () => {
-      if (activeStageId && room.playMode === 'head_to_head' && matchesCountRef.current !== 1) {
-        void fetchStageMatches(activeStageId)
-          .then((list) => setMatches(list))
+      const curStageId = activeStageIdRef.current;
+      if (curStageId && room.playMode === 'head_to_head' && matchesCountRef.current !== 1) {
+        void fetchStageMatches(curStageId)
+          .then((list) => setMatches((prev) => mergeMatchListMonotonic(prev, list)))
           .catch(() => undefined);
       }
     };
 
     const onLeaderboard = (incoming: StageLeaderboardView) => {
-      if (incoming.stageId === activeStageId) {
+      if (incoming.isFinal) {
+        finalBoardStageRef.current = incoming.stageId;
+      }
+      if (incoming.stageId === activeStageIdRef.current) {
         setLeaderboard(incoming);
       }
     };
@@ -263,6 +408,7 @@ export function TournamentArena({
     socket.on('stage:started', onStageStarted);
     socket.on('stage:completed', onStageCompleted);
     socket.on('match:state', onMatchState);
+    socket.on('match:private-state', onMatchPrivateState);
     socket.on('match:completed', onMatchCompleted);
     socket.on('leaderboard:snapshot', onLeaderboard);
 
@@ -270,44 +416,96 @@ export function TournamentArena({
       socket.off('stage:started', onStageStarted);
       socket.off('stage:completed', onStageCompleted);
       socket.off('match:state', onMatchState);
+      socket.off('match:private-state', onMatchPrivateState);
       socket.off('match:completed', onMatchCompleted);
       socket.off('leaderboard:snapshot', onLeaderboard);
     };
-  }, [activeStageId, onSnapshotRefresh, room.playMode, socket]);
+  }, [mergeMatchListMonotonic, onSnapshotRefresh, room.playMode, socket]);
 
   const handleMatchUpdated = useCallback((updated: MatchView) => {
-    setMatches((prev) => prev.map((m) => (m.matchId === updated.matchId ? updated : m)));
+    recordServerNow(updated.serverNow);
+    setMatches((prev) =>
+      prev.map((m) => {
+        if (m.matchId !== updated.matchId || updated.stateVersion < m.stateVersion) {
+          return m;
+        }
+        return {
+          ...updated,
+          myPrivateState: updated.myPrivateState ?? m.myPrivateState,
+        };
+      }),
+    );
   }, []);
 
-  const activeAttemptId = activeAttempt?.attemptId ?? null;
-  const handleVoidSubmitAttempt = useCallback(
-    (submission: Record<string, unknown>) => {
-      if (!activeAttemptId || !activeStageId) return;
+  const handleResyncMatches = useCallback(() => {
+    if (!activeStageId || room.playMode !== 'head_to_head') return;
+    void fetchStageMatches(activeStageId)
+      .then((list) => setMatches((prev) => mergeMatchListMonotonic(prev, list)))
+      .catch(() => undefined);
+  }, [activeStageId, mergeMatchListMonotonic, room.playMode]);
+
+  const executeSubmitPayload = useCallback(
+    (payload: {
+      readonly attemptId: string;
+      readonly stageId: string;
+      readonly idempotencyKey: string;
+      readonly submission: Record<string, unknown>;
+    }) => {
+      setSubmitError(null);
       setIsSubmittingAttempt(true);
-      void submitStageAttempt(activeAttemptId, crypto.randomUUID(), submission)
+      void submitStageAttempt(payload.attemptId, payload.idempotencyKey, payload.submission)
         .then(() =>
           Promise.all([
-            fetchMyStageSession(activeStageId),
-            fetchStageLeaderboard(activeStageId).catch(() => null),
+            fetchMyStageSession(payload.stageId),
+            fetchStageLeaderboard(payload.stageId).catch(() => null),
           ]),
         )
         .then(([refreshedSess, refreshedBoard]) => {
+          pendingSubmitRef.current = null;
+          setSubmitError(null);
           setMySession(refreshedSess);
+          setLoadedSessionStageId(payload.stageId);
           setActiveAttempt(null);
-          if (refreshedBoard) setLeaderboard(refreshedBoard);
+          if (refreshedBoard) {
+            if (refreshedBoard.isFinal) finalBoardStageRef.current = refreshedBoard.stageId;
+            setLeaderboard(refreshedBoard);
+          }
         })
         .catch((err: unknown) => {
-          setArenaMessage({
-            kind: 'error',
-            text: err instanceof ApiClientError ? err.message : 'Chưa ghi nhận được kết quả.',
-          });
+          const msg =
+            err instanceof ApiClientError
+              ? err.message
+              : 'Chưa ghi nhận được kết quả — bấm "Thử gửi lại" nhé.';
+          setSubmitError(msg);
+          setArenaMessage({ kind: 'error', text: msg });
         })
         .finally(() => {
           setIsSubmittingAttempt(false);
         });
     },
-    [activeAttemptId, activeStageId],
+    [],
   );
+
+  const activeAttemptId = activeAttempt?.attemptId ?? null;
+  const handleVoidSubmitAttempt = useCallback(
+    (submission: Record<string, unknown>) => {
+      if (!activeAttemptId || !activeStageId) return;
+      const payload = {
+        attemptId: activeAttemptId,
+        stageId: activeStageId,
+        idempotencyKey: crypto.randomUUID(),
+        submission,
+      };
+      pendingSubmitRef.current = payload;
+      executeSubmitPayload(payload);
+    },
+    [activeAttemptId, activeStageId, executeSubmitPayload],
+  );
+
+  const handleRetrySubmitAttempt = useCallback(() => {
+    if (!pendingSubmitRef.current) return;
+    executeSubmitPayload(pendingSubmitRef.current);
+  }, [executeSubmitPayload]);
 
   if (!tournament) {
     return null;
@@ -364,11 +562,14 @@ export function TournamentArena({
 
   const handleRemoveStage = async (stageId: string) => {
     setArenaMessage(null);
+    setDeletingStageId(stageId);
     try {
       await deleteTournamentStage(tournament.id, stageId);
       await onSnapshotRefresh();
     } catch {
       setArenaMessage({ kind: 'error', text: 'Không thể xóa vòng đấu này.' });
+    } finally {
+      setDeletingStageId(null);
     }
   };
 
@@ -415,9 +616,16 @@ export function TournamentArena({
     try {
       await rematchRoom(room.id);
       setMatches([]);
+      setSelectedMatchId(null);
       setLeaderboard(null);
       setMySession(null);
+      setLoadedSessionStageId(null);
       setActiveAttempt(null);
+      setSubmitError(null);
+      pendingSubmitRef.current = null;
+      privateStateVerRef.current.clear();
+      pendingPrivateStateRef.current.clear();
+      finalBoardStageRef.current = null;
       await onSnapshotRefresh();
       setArenaMessage({
         kind: 'success',
@@ -436,10 +644,13 @@ export function TournamentArena({
   const handleStartMyAttempt = async () => {
     if (!activeStage) return;
     setArenaMessage(null);
+    setSubmitError(null);
+    pendingSubmitRef.current = null;
     setIsStartingAttempt(true);
     try {
       const res = await startStageAttempt(activeStage.id, crypto.randomUUID());
       setMySession(res.session);
+      setLoadedSessionStageId(activeStage.id);
       setActiveAttempt(res.activeAttempt);
     } catch (err) {
       setArenaMessage({
@@ -460,7 +671,23 @@ export function TournamentArena({
       null)
     : null;
 
-  const displayedMatch = myActiveMatch ?? matches[matches.length - 1] ?? null;
+  const selectedMatch = selectedMatchId
+    ? (matches.find((m) => m.matchId === selectedMatchId) ?? null)
+    : null;
+
+  const displayedMatch =
+    selectedMatch ??
+    myActiveMatch ??
+    matches.find((m) => m.status === 'in_progress') ??
+    matches[matches.length - 1] ??
+    null;
+
+  const isLoadingSession =
+    !isSpectator &&
+    room.playMode !== 'head_to_head' &&
+    activeStageStatus === 'running' &&
+    activeStageId !== null &&
+    loadedSessionStageId !== activeStageId;
 
   const validatedAttempts = mySession?.attempts.filter((a) => a.status === 'validated') ?? [];
   const canStartAnotherAttempt =
@@ -471,18 +698,118 @@ export function TournamentArena({
     mySession.attempts.length < mySession.maxAttempts &&
     (room.playMode === 'score_attack' || validatedAttempts.length === 0);
 
+  const podiumEntries: readonly {
+    readonly rank: number;
+    readonly name: string;
+    readonly detail: string;
+    readonly isDnf?: boolean;
+  }[] =
+    tournament.status === 'completed'
+      ? leaderboard && leaderboard.rows.length > 0
+        ? leaderboard.rows.slice(0, 3).map((r) => ({
+            rank: r.rank,
+            name: r.displayName,
+            isDnf: r.resultStatus === 'DNF',
+            detail:
+              r.resultStatus === 'DNF'
+                ? 'Chưa hoàn thành'
+                : room.playMode === 'elimination'
+                  ? formatSecondsFromMs(r.elapsedMs)
+                  : room.playMode === 'score_attack'
+                    ? `${r.score ?? 0} điểm`
+                    : `${r.score ?? 0} thắng`,
+          }))
+        : room.seriesScores.length > 0
+          ? room.seriesScores.slice(0, 3).map((s, idx) => ({
+              rank: idx + 1,
+              name: s.displayName,
+              detail: `${s.wins} thắng / ${s.gamesPlayed} ván`,
+            }))
+          : tournament.winnerDisplayName
+            ? [{ rank: 1, name: tournament.winnerDisplayName, detail: 'Nhà vô địch' }]
+            : []
+      : [];
+
+  const allPodiumDnf = podiumEntries.length > 0 && podiumEntries.every((e) => e.isDnf);
+
   return (
     <section className="space-y-6 rounded-3xl border border-indigo-500/25 bg-slate-900/80 p-5 sm:p-7">
-      {/* Vinh danh Nhà vô địch */}
-      {tournament.status === 'completed' && tournament.winnerDisplayName && (
-        <div className="flex flex-col items-center gap-2 rounded-2xl border border-amber-400/50 bg-gradient-to-r from-amber-500/20 via-yellow-500/15 to-amber-500/20 p-6 text-center">
-          <Crown className="h-10 w-10 text-amber-400" />
-          <p className="text-xs font-bold uppercase tracking-widest text-amber-300">
-            Nhà Vô Địch Giải Đấu
-          </p>
-          <h2 className="text-2xl font-extrabold text-white sm:text-3xl">
-            {tournament.winnerDisplayName}
-          </h2>
+      <CountdownOverlay
+        socket={socket}
+        stageId={activeStage?.id ?? null}
+        scheduledStartAt={activeStage?.scheduledStartAt ?? null}
+      />
+
+      {/* Bục Vinh Danh Top 3 & Pháo giấy Confetti */}
+      {tournament.status === 'completed' && podiumEntries.length > 0 && (
+        <div className="relative overflow-hidden rounded-2xl border border-amber-400/50 bg-gradient-to-br from-amber-500/20 via-slate-900/90 to-indigo-500/20 p-6 text-center">
+          <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+            {[
+              { left: '8%', delay: '0s', color: 'bg-amber-400' },
+              { left: '20%', delay: '0.4s', color: 'bg-rose-400' },
+              { left: '34%', delay: '0.8s', color: 'bg-cyan-400' },
+              { left: '48%', delay: '0.2s', color: 'bg-emerald-400' },
+              { left: '62%', delay: '0.9s', color: 'bg-violet-400' },
+              { left: '76%', delay: '0.5s', color: 'bg-yellow-300' },
+              { left: '88%', delay: '0.1s', color: 'bg-pink-400' },
+            ].map((c, idx) => (
+              <span
+                key={idx}
+                className={`tg-confetti-piece absolute top-0 h-2.5 w-1.5 rounded-sm ${c.color}`}
+                style={{ left: c.left, animationDelay: c.delay }}
+              />
+            ))}
+          </div>
+
+          <div className="relative space-y-4">
+            <div className="flex flex-col items-center gap-1">
+              {allPodiumDnf ? (
+                <Clock className="h-9 w-9 text-slate-300" />
+              ) : (
+                <Crown className="h-9 w-9 text-amber-400" />
+              )}
+              <p className="text-[11px] font-bold uppercase tracking-widest text-amber-300">
+                {allPodiumDnf ? 'Vòng đấu đã kết thúc' : 'Bục Vinh Danh Giải Đấu'}
+              </p>
+              <h2 className="text-2xl font-extrabold text-white sm:text-3xl">
+                {allPodiumDnf
+                  ? 'Chưa có người hoàn thành'
+                  : (tournament.winnerDisplayName ?? podiumEntries[0]?.name)}
+              </h2>
+            </div>
+
+            <div className="mx-auto grid max-w-lg grid-cols-3 items-end gap-2 pt-2">
+              {[
+                podiumEntries.find((e) => e.rank === 2) ?? null,
+                podiumEntries.find((e) => e.rank === 1) ?? podiumEntries[0] ?? null,
+                podiumEntries.find((e) => e.rank === 3) ?? null,
+              ].map((entry, slot) => {
+                if (!entry) return <div key={slot} />;
+                const isFirst = slot === 1;
+                const isSecond = slot === 0;
+                return (
+                  <div
+                    key={entry.rank}
+                    className={`rounded-t-2xl border border-b-0 px-2 py-3 ${
+                      entry.isDnf
+                        ? 'min-h-[82px] border-slate-700 bg-slate-800/50 text-slate-200'
+                        : isFirst
+                          ? 'min-h-[112px] border-amber-400/60 bg-amber-500/25 text-amber-100'
+                          : isSecond
+                            ? 'min-h-[86px] border-slate-400/50 bg-slate-400/15 text-slate-100'
+                            : 'min-h-[72px] border-orange-500/50 bg-orange-500/15 text-orange-100'
+                    }`}
+                  >
+                    <p className="text-lg font-black">
+                      {entry.isDnf ? '⏳' : isFirst ? '🥇' : isSecond ? '🥈' : '🥉'}
+                    </p>
+                    <p className="truncate text-xs font-extrabold">{entry.name}</p>
+                    <p className="mt-0.5 text-[10px] font-semibold opacity-85">{entry.detail}</p>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
 
@@ -688,9 +1015,13 @@ export function TournamentArena({
                   onClick={() => {
                     if (activeStage?.id !== st.id) {
                       setMatches([]);
+                      setSelectedMatchId(null);
                       setMySession(null);
+                      setLoadedSessionStageId(null);
                       setActiveAttempt(null);
                       setLeaderboard(null);
+                      setSubmitError(null);
+                      pendingSubmitRef.current = null;
                       setSelectedStageId(st.id);
                     }
                   }}
@@ -718,10 +1049,15 @@ export function TournamentArena({
                   <button
                     type="button"
                     title="Xóa vòng này"
+                    disabled={deletingStageId === st.id}
                     onClick={() => void handleRemoveStage(st.id)}
-                    className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-500/15 hover:text-rose-300"
+                    className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-500/15 hover:text-rose-300 disabled:opacity-50"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    {deletingStageId === st.id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
                   </button>
                 )}
               </div>
@@ -768,8 +1104,9 @@ export function TournamentArena({
                 )}
 
               {isHostAdmin &&
-                room.playMode === 'head_to_head' &&
-                (displayedMatch?.status === 'completed' || activeStage.status === 'completed') && (
+                (activeStage.status === 'completed' ||
+                  tournament.status === 'completed' ||
+                  (room.playMode === 'head_to_head' && displayedMatch?.status === 'completed')) && (
                   <button
                     type="button"
                     disabled={isRematching}
@@ -816,17 +1153,69 @@ export function TournamentArena({
             </div>
           )}
 
-          {/* Màn hình chơi Đối kháng (Cờ Caro / Cờ Cá Ngựa) */}
+          {/* Màn hình chơi Đối kháng (Cờ Caro / Cờ Cá Ngựa / UNO / Mèo Nổ) */}
           {room.playMode === 'head_to_head' &&
             (activeStage.status === 'running' || activeStage.status === 'completed') && (
               <div className="space-y-4">
+                {matches.length > 1 && (
+                  <div className="flex flex-wrap gap-2">
+                    {matches.map((m, idx) => {
+                      const active = displayedMatch?.matchId === m.matchId;
+                      return (
+                        <button
+                          key={m.matchId}
+                          type="button"
+                          onClick={() => setSelectedMatchId(m.matchId)}
+                          className={`rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                            active
+                              ? 'border-indigo-400 bg-indigo-500/20 text-white'
+                              : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700'
+                          }`}
+                        >
+                          Vòng {m.roundNumber} · Bàn {m.matchNumber ?? idx + 1}
+                          {m.status === 'in_progress'
+                            ? ' (Đang đấu)'
+                            : m.status === 'completed'
+                              ? ' (Xong)'
+                              : ''}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 {displayedMatch &&
-                  (activeStage.gameKey === 'co-ca-ngua' ? (
+                  (activeStage.gameKey === 'uno' ? (
+                    <UnoBoard
+                      match={displayedMatch}
+                      viewerId={viewerId}
+                      socket={socket}
+                      onMatchUpdated={handleMatchUpdated}
+                      onRequestResync={handleResyncMatches}
+                    />
+                  ) : activeStage.gameKey === 'exploding-kittens' ? (
+                    <ExplodingKittensBoard
+                      match={displayedMatch}
+                      viewerId={viewerId}
+                      socket={socket}
+                      onMatchUpdated={handleMatchUpdated}
+                      onRequestResync={handleResyncMatches}
+                    />
+                  ) : activeStage.gameKey === 'draw-and-guess' ? (
+                    <DrawAndGuessBoard
+                      match={displayedMatch}
+                      viewerId={viewerId}
+                      socket={socket}
+                      onMatchUpdated={handleMatchUpdated}
+                      onRequestResync={handleResyncMatches}
+                    />
+                  ) : activeStage.gameKey === 'co-ca-ngua' ? (
                     <CoCaNguaBoard
                       match={displayedMatch}
                       viewerId={viewerId}
                       socket={socket}
                       onMatchUpdated={handleMatchUpdated}
+                      onRequestResync={handleResyncMatches}
                     />
                   ) : (
                     <CaroBoard
@@ -834,6 +1223,7 @@ export function TournamentArena({
                       viewerId={viewerId}
                       socket={socket}
                       onMatchUpdated={handleMatchUpdated}
+                      onRequestResync={handleResyncMatches}
                     />
                   ))}
               </div>
@@ -849,26 +1239,56 @@ export function TournamentArena({
               ) : activeAttempt && mySession ? (
                 mySession.gameKey === 'sliding-puzzle' ? (
                   <SlidingPuzzleGame
+                    key={activeAttempt.attemptId}
                     seed={mySession.publicSeed}
                     config={mySession.publicConfig}
                     isSubmitting={isSubmittingAttempt}
+                    submitError={submitError}
+                    onRetrySubmit={handleRetrySubmitAttempt}
                     onComplete={handleVoidSubmitAttempt}
                   />
                 ) : mySession.gameKey === 'pikachu-matching' ? (
                   <PikachuGame
+                    key={activeAttempt.attemptId}
                     seed={mySession.publicSeed}
                     config={mySession.publicConfig}
                     isSubmitting={isSubmittingAttempt}
+                    submitError={submitError}
+                    onRetrySubmit={handleRetrySubmitAttempt}
                     onComplete={handleVoidSubmitAttempt}
+                  />
+                ) : mySession.gameKey === 'block-blast' ? (
+                  <BlockBlastGame
+                    key={activeAttempt.attemptId}
+                    publicSeed={mySession.publicSeed}
+                    deadlineAt={activeStage.deadlineAt}
+                    isSubmitting={isSubmittingAttempt}
+                    submitError={submitError}
+                    onRetrySubmit={handleRetrySubmitAttempt}
+                    onFinishRun={handleVoidSubmitAttempt}
                   />
                 ) : (
                   <FlappyBirdCanvas
+                    key={activeAttempt.attemptId}
                     publicSeed={mySession.publicSeed}
                     config={mySession.publicConfig}
+                    deadlineAt={activeStage.deadlineAt}
                     isSubmitting={isSubmittingAttempt}
+                    submitError={submitError}
+                    onRetrySubmit={handleRetrySubmitAttempt}
                     onFinishRun={handleVoidSubmitAttempt}
                   />
                 )
+              ) : isLoadingSession ? (
+                <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-800 bg-slate-900/70 p-6 text-sm text-slate-300">
+                  <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
+                  Đang tải lượt chơi của bạn...
+                </div>
+              ) : !mySession ? (
+                <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6 text-center text-sm text-slate-300">
+                  Bạn không có suất thi đấu ở vòng này (có thể bạn đã dừng bước ở vòng trước hoặc
+                  vào phòng sau khi vòng đã bắt đầu). Hãy theo dõi bảng xếp hạng trực tiếp bên dưới!
+                </div>
               ) : (
                 <div className="flex flex-col items-center gap-3 rounded-2xl border border-slate-800 bg-slate-900/70 p-6 text-center">
                   {validatedAttempts.length > 0 && (
@@ -909,74 +1329,77 @@ export function TournamentArena({
           )}
 
           {/* Bảng xếp hạng trực tiếp / Tổng kết vòng */}
-          {leaderboard && leaderboard.rows.length > 0 && (
-            <div className="space-y-3 pt-2">
-              <div className="flex items-center justify-between">
-                <h4 className="inline-flex items-center gap-2 text-sm font-bold text-white">
-                  <Trophy className="h-4 w-4 text-amber-400" />
-                  {leaderboard.isFinal ? 'Bảng Kết Quả Chính Thức' : 'Bảng Xếp Hạng Tạm Tính'}
-                </h4>
-              </div>
+          {(activeStage.status === 'running' || activeStage.status === 'completed') &&
+            leaderboard &&
+            leaderboard.stageId === activeStage.id &&
+            leaderboard.rows.length > 0 && (
+              <div className="space-y-3 pt-2">
+                <div className="flex items-center justify-between">
+                  <h4 className="inline-flex items-center gap-2 text-sm font-bold text-white">
+                    <Trophy className="h-4 w-4 text-amber-400" />
+                    {leaderboard.isFinal ? 'Bảng Kết Quả Chính Thức' : 'Bảng Xếp Hạng Tạm Tính'}
+                  </h4>
+                </div>
 
-              <div className="divide-y divide-slate-800/80 overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60">
-                {leaderboard.rows.map((row) => (
-                  <div
-                    key={row.playerId}
-                    className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs sm:text-sm"
-                  >
-                    <div className="flex items-center gap-3">
-                      <span
-                        className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-extrabold ${
-                          row.rank === 1
-                            ? 'bg-amber-500/25 text-amber-300'
-                            : row.rank === 2
-                              ? 'bg-slate-400/20 text-slate-200'
-                              : row.rank === 3
-                                ? 'bg-orange-500/20 text-orange-300'
-                                : 'bg-slate-800 text-slate-400'
-                        }`}
-                      >
-                        {row.rank}
-                      </span>
-                      <span className="font-bold text-white">{row.displayName}</span>
-                    </div>
-
-                    <div className="flex items-center gap-3">
-                      <span className="font-mono text-xs font-semibold text-slate-300">
-                        {row.resultStatus === 'DNF'
-                          ? 'Chưa hoàn thành'
-                          : room.playMode === 'elimination'
-                            ? `${formatSecondsFromMs(row.elapsedMs)}${
-                                row.movesCount ? ` (${row.movesCount} bước)` : ''
-                              }`
-                            : room.playMode === 'score_attack'
-                              ? `${row.score ?? 0} điểm`
-                              : `${row.score ?? 0} trận thắng`}
-                      </span>
-
-                      {leaderboard.isFinal && (
+                <div className="divide-y divide-slate-800/80 overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60">
+                  {leaderboard.rows.map((row) => (
+                    <div
+                      key={row.playerId}
+                      className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs sm:text-sm"
+                    >
+                      <div className="flex items-center gap-3">
                         <span
-                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                            row.qualified
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : 'bg-slate-800 text-slate-400'
+                          className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-extrabold ${
+                            row.rank === 1
+                              ? 'bg-amber-500/25 text-amber-300'
+                              : row.rank === 2
+                                ? 'bg-slate-400/20 text-slate-200'
+                                : row.rank === 3
+                                  ? 'bg-orange-500/20 text-orange-300'
+                                  : 'bg-slate-800 text-slate-400'
                           }`}
                         >
-                          {row.qualified
-                            ? tournament.status === 'completed' && row.rank === 1
-                              ? 'Vô địch 🏆'
-                              : 'Đi tiếp ✓'
-                            : 'Dừng bước'}
+                          {row.rank}
                         </span>
-                      )}
+                        <span className="font-bold text-white">{row.displayName}</span>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <span className="font-mono text-xs font-semibold text-slate-300">
+                          {row.resultStatus === 'DNF'
+                            ? 'Chưa hoàn thành'
+                            : room.playMode === 'elimination'
+                              ? `${formatSecondsFromMs(row.elapsedMs)}${
+                                  row.movesCount ? ` (${row.movesCount} bước)` : ''
+                                }`
+                              : room.playMode === 'score_attack'
+                                ? `${row.score ?? 0} điểm`
+                                : `${row.score ?? 0} trận thắng`}
+                        </span>
+
+                        {leaderboard.isFinal && (
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                              row.qualified
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            {row.qualified
+                              ? tournament.status === 'completed' && row.rank === 1
+                                ? 'Vô địch 🏆'
+                                : 'Đi tiếp ✓'
+                              : 'Dừng bước'}
+                          </span>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            )}
         </div>
       )}
     </section>
   );
-}
+});

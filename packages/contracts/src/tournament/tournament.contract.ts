@@ -1,25 +1,8 @@
 import { z } from 'zod';
 import { createApiSuccessEnvelopeSchema } from '../common/api-envelope.js';
 import { ParticipantFormatSchema } from '../common/enums.js';
+import { AdvancementRuleSchema, ScoreAggregationSchema } from '../common/rules.contract.js';
 import { StageBriefSchema } from '../realtime/realtime.contract.js';
-
-export const AdvancementRuleSchema = z.discriminatedUnion('type', [
-  z.object({
-    type: z.literal('top_n'),
-    value: z.number().int().min(1).max(1000),
-  }),
-  z.object({
-    type: z.literal('top_percent'),
-    value: z.number().min(1).max(100),
-  }),
-  z.object({
-    type: z.literal('bracket_winner'),
-  }),
-]);
-export type AdvancementRule = z.infer<typeof AdvancementRuleSchema>;
-
-export const ScoreAggregationSchema = z.enum(['best', 'sum', 'average']);
-export type ScoreAggregation = z.infer<typeof ScoreAggregationSchema>;
 
 export const CreateStageRequestSchema = z.object({
   name: z.string().trim().min(1, 'Tên vòng đấu không được để trống.').max(160),
@@ -46,6 +29,7 @@ export const MatchSidePublicSchema = z.object({
   sideNo: z.number().int().min(1).max(8),
   playerId: z.string().uuid().nullable(),
   displayName: z.string(),
+  isBot: z.boolean().default(false),
   isWinner: z.boolean(),
 });
 export type MatchSidePublic = z.infer<typeof MatchSidePublicSchema>;
@@ -64,6 +48,8 @@ export const MatchViewSchema = z.object({
   activeSideNo: z.number().int().nullable(),
   activePlayerId: z.string().uuid().nullable(),
   publicState: z.record(z.string(), z.unknown()).nullable(),
+  myPrivateState: z.record(z.string(), z.unknown()).nullable().default(null),
+  turnDeadlineAt: z.string().datetime().nullable().default(null),
   deadlineAt: z.string().datetime().nullable(),
   serverNow: z.string().datetime(),
 });

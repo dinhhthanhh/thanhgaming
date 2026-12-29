@@ -20,6 +20,8 @@ import {
   type PlayerIdentity,
   type PlayerStageSessionView,
   PlayerStageSessionResponseSchema,
+  type PublicRoomListItem,
+  PublicRoomsListResponseSchema,
   type ReadinessData,
   ReadinessResponseSchema,
   type RegisterAccountRequest,
@@ -42,6 +44,7 @@ import {
   type UpdateProfileRequest,
 } from '@thanhgaming/contracts';
 import { z } from 'zod';
+import { recordServerNow } from './server-clock';
 import { getAccessToken } from './supabase-auth';
 
 export class ApiClientError extends Error {
@@ -238,7 +241,45 @@ export async function fetchRoomSnapshot(
     RoomSnapshotResponseSchema,
     { signal },
   );
+  recordServerNow(envelope.data.serverNow);
   return envelope.data;
+}
+
+export async function fetchPublicRooms(
+  playMode?: PlayMode,
+  signal?: AbortSignal,
+): Promise<readonly PublicRoomListItem[]> {
+  const params = new URLSearchParams({ limit: '20' });
+  if (playMode) {
+    params.set('playMode', playMode);
+  }
+  const envelope = await requestJson(
+    `/rooms/public?${params.toString()}`,
+    PublicRoomsListResponseSchema,
+    { signal, skipAuthHeader: true },
+  );
+  return envelope.data;
+}
+
+const BotRemovedResponseSchema = createApiSuccessEnvelopeSchema(
+  z.object({ removed: z.literal(true) }),
+);
+
+export async function addRoomBot(roomId: string, displayName?: string): Promise<RoomMemberPublic> {
+  const envelope = await requestJson(
+    `/rooms/${encodeURIComponent(roomId)}/bots`,
+    RoomMemberMutationResponseSchema,
+    { method: 'POST', body: displayName ? { displayName } : {} },
+  );
+  return envelope.data;
+}
+
+export async function removeRoomBot(roomId: string, botPlayerId: string): Promise<void> {
+  await requestJson(
+    `/rooms/${encodeURIComponent(roomId)}/bots/${encodeURIComponent(botPlayerId)}`,
+    BotRemovedResponseSchema,
+    { method: 'DELETE' },
+  );
 }
 
 export async function setRoomReadyHttp(roomId: string, ready: boolean): Promise<RoomMemberPublic> {
@@ -392,11 +433,11 @@ export async function deleteTournamentStage(tournamentId: string, stageId: strin
   );
 }
 
-export async function startStage(stageId: string): Promise<StageBrief> {
+export async function startStage(stageId: string, countdownSeconds = 3): Promise<StageBrief> {
   const envelope = await requestJson(
     `/stages/${encodeURIComponent(stageId)}/start`,
     StageResponseSchema,
-    { method: 'POST', body: { countdownSeconds: 0 } },
+    { method: 'POST', body: { countdownSeconds } },
   );
   return envelope.data;
 }
@@ -419,6 +460,9 @@ export async function fetchStageMatches(
     StageMatchesResponseSchema,
     { signal },
   );
+  if (envelope.data[0]?.serverNow) {
+    recordServerNow(envelope.data[0].serverNow);
+  }
   return envelope.data;
 }
 
@@ -443,6 +487,7 @@ export async function fetchMyStageSession(
     PlayerStageSessionResponseSchema,
     { signal },
   );
+  recordServerNow(envelope.data.serverNow);
   return envelope.data;
 }
 

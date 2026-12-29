@@ -3,7 +3,7 @@ import { getWebEnv } from './env';
 
 let browserAuthClient: GoTrueClient | null | undefined;
 
-export function getSupabaseAuthClient(): GoTrueClient | null {
+function getSupabaseAuthClient(): GoTrueClient | null {
   if (typeof window === 'undefined') {
     return null;
   }

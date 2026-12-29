@@ -1,16 +1,19 @@
 'use client';
 
-import type { CaroPublicState, MatchView, SocketAck } from '@thanhgaming/contracts';
+import type { CaroPublicState, MatchView } from '@thanhgaming/contracts';
 import { Eye, Loader2, Swords, Trophy } from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
 import type { Socket } from 'socket.io-client';
-import { ApiClientError, submitMatchActionHttp } from '@/lib/api-client';
+import { TurnCountdownPill } from '@/features/games/turn-countdown-pill';
+import { dispatchMatchAction } from '@/lib/match-action';
+import { playMoveSound } from '@/lib/sound-effects';
 
 interface CaroBoardProps {
   readonly match: MatchView;
   readonly viewerId: string | null;
   readonly socket: Socket | null;
   readonly onMatchUpdated: (updated: MatchView) => void;
+  readonly onRequestResync?: () => void;
 }
 
 export const CaroBoard = memo(function CaroBoard({
@@ -18,8 +21,10 @@ export const CaroBoard = memo(function CaroBoard({
   viewerId,
   socket,
   onMatchUpdated,
+  onRequestResync,
 }: CaroBoardProps) {
   const [isSending, setIsSending] = useState(false);
+  const [pendingCell, setPendingCell] = useState<string | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
 
   const state = match.publicState as CaroPublicState | null;
@@ -41,64 +46,36 @@ export const CaroBoard = memo(function CaroBoard({
   const mySide = viewerId ? (match.sides.find((s) => s.playerId === viewerId) ?? null) : null;
   const isMyTurn =
     match.status === 'in_progress' && mySide !== null && state.activeSide === mySide.sideNo;
+  const isDraw = match.status === 'completed' && match.outcome === 'draw';
 
   const handleCellClick = async (row: number, col: number) => {
-    if (!isMyTurn || isSending) {
-      return;
-    }
-    const idx = row * state.boardSize + col;
-    if (state.cells[idx] !== 0) {
-      return;
-    }
+    if (!isMyTurn || isSending) return;
+    if (state.cells[row * state.boardSize + col] !== 0) return;
 
     setMoveError(null);
+    setPendingCell(`${row}:${col}`);
     setIsSending(true);
-    const idempotencyKey = crypto.randomUUID();
-    const action = { type: 'place_mark', row, col };
+    playMoveSound();
 
     try {
-      if (socket?.connected) {
-        const updated = await new Promise<MatchView>((resolve, reject) => {
-          socket.emit(
-            'match:action',
-            {
-              matchId: match.matchId,
-              idempotencyKey,
-              expectedStateVersion: match.stateVersion,
-              action,
-            },
-            (ack?: SocketAck<MatchView>) => {
-              if (ack?.ok) {
-                resolve(ack.data);
-              } else {
-                reject(new Error(ack?.error.message ?? 'Nước đi chưa hợp lệ.'));
-              }
-            },
-          );
-        });
-        onMatchUpdated(updated);
-      } else {
-        const updated = await submitMatchActionHttp(match.matchId, {
-          idempotencyKey,
-          expectedStateVersion: match.stateVersion,
-          action,
-        });
-        onMatchUpdated(updated);
-      }
+      const updated = await dispatchMatchAction({
+        matchId: match.matchId,
+        expectedStateVersion: match.stateVersion,
+        action: { type: 'place_mark', row, col },
+        socket,
+        onRequestResync,
+      });
+      onMatchUpdated(updated);
     } catch (err) {
-      setMoveError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : 'Không thể gửi nước đi, vui lòng thử lại.',
-      );
+      setMoveError(err instanceof Error ? err.message : 'Không thể gửi nước đi, vui lòng thử lại.');
     } finally {
+      setPendingCell(null);
       setIsSending(false);
     }
   };
 
   return (
     <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-950/80 p-4 sm:p-6">
-      {/* Bảng đối đầu 2 bên */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/80 px-4 py-3">
         <div
           className={`flex items-center gap-2 text-sm font-bold ${
@@ -110,11 +87,19 @@ export const CaroBoard = memo(function CaroBoard({
           <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-cyan-500/20 font-extrabold text-cyan-300 ring-1 ring-cyan-400/40">
             X
           </span>
-          <span>{side1?.displayName ?? 'Người chơi 1'}</span>
+          <span>
+            {side1?.displayName ?? 'Người chơi 1'}
+            {side1?.isBot ? ' 🤖' : ''}
+          </span>
           {match.winnerSideNo === 1 && <Trophy className="h-4 w-4 text-amber-400" />}
         </div>
 
-        <Swords className="h-4 w-4 text-slate-500" />
+        <div className="flex items-center gap-2">
+          <Swords className="h-4 w-4 text-slate-500" />
+          {match.status === 'in_progress' && (
+            <TurnCountdownPill deadlineAt={match.turnDeadlineAt} />
+          )}
+        </div>
 
         <div
           className={`flex items-center gap-2 text-sm font-bold ${
@@ -124,16 +109,22 @@ export const CaroBoard = memo(function CaroBoard({
           }`}
         >
           {match.winnerSideNo === 2 && <Trophy className="h-4 w-4 text-amber-400" />}
-          <span>{side2?.displayName ?? 'Người chơi 2'}</span>
+          <span>
+            {side2?.displayName ?? 'Người chơi 2'}
+            {side2?.isBot ? ' 🤖' : ''}
+          </span>
           <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-rose-500/20 font-extrabold text-rose-300 ring-1 ring-rose-400/40">
             O
           </span>
         </div>
       </div>
 
-      {/* Trạng thái lượt chơi */}
       <div className="text-center text-xs font-semibold">
-        {match.status === 'completed' ? (
+        {isDraw ? (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-700/60 px-4 py-1.5 text-sm font-bold text-slate-100">
+            🤝 Hòa bàn cờ! Hai kỳ thủ ngang tài ngang sức!
+          </span>
+        ) : match.status === 'completed' ? (
           <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-4 py-1.5 text-sm font-bold text-amber-200">
             <Trophy className="h-4 w-4 text-amber-400" />
             Chiến thắng: {match.winnerSideNo === 1 ? side1?.displayName : side2?.displayName}!
@@ -160,12 +151,11 @@ export const CaroBoard = memo(function CaroBoard({
 
       {moveError && <p className="text-center text-xs font-medium text-rose-300">{moveError}</p>}
 
-      {/* Bàn cờ 15x15 */}
-      <div className="mx-auto max-w-[520px] overflow-x-auto">
+      <div className="mx-auto max-w-[560px] overflow-x-auto pb-1">
         <div
-          className="grid gap-[2px] rounded-xl bg-slate-800 p-[2px]"
+          className="mx-auto grid w-max min-w-full gap-[2px] rounded-xl bg-slate-800 p-[2px]"
           style={{
-            gridTemplateColumns: `repeat(${state.boardSize}, minmax(20px, 1fr))`,
+            gridTemplateColumns: `repeat(${state.boardSize}, minmax(${state.boardSize >= 19 ? 24 : 22}px, 1fr))`,
           }}
         >
           {state.cells.map((cell, idx) => {
@@ -191,6 +181,15 @@ export const CaroBoard = memo(function CaroBoard({
               >
                 {cell === 1 && <span className="text-cyan-300">X</span>}
                 {cell === 2 && <span className="text-rose-400">O</span>}
+                {cell === 0 && pendingCell === `${r}:${c}` && (
+                  <span
+                    className={`animate-pulse opacity-60 ${
+                      mySide?.sideNo === 1 ? 'text-cyan-300' : 'text-rose-400'
+                    }`}
+                  >
+                    {mySide?.sideNo === 1 ? 'X' : 'O'}
+                  </span>
+                )}
               </button>
             );
           })}

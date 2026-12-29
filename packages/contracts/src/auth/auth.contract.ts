@@ -53,6 +53,7 @@ export const PlayerIdentitySchema = z.object({
   displayName: z.string().min(1).max(32),
   avatarUrl: z.string().url().nullable(),
   isGuest: z.boolean(),
+  isBot: z.boolean().default(false),
   platformRoles: z.array(PlatformRoleSchema),
 });
 export type PlayerIdentity = z.infer<typeof PlayerIdentitySchema>;

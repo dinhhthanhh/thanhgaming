@@ -1,17 +1,24 @@
 import { randomInt } from 'node:crypto';
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import type { Prisma, RoomMemberRole } from '@prisma/client';
-import type {
-  AssignableRoomRole,
-  CreateRoomRequest,
-  JoinRoomRequest,
-  PlayerIdentity,
-  RoomMemberPublic,
-  RoomMembersQuery,
-  RoomSnapshot,
-  RoomSummary,
-  StageBrief,
-  TournamentBrief,
+import {
+  type AdvancementRule,
+  type AssignableRoomRole,
+  type CreateRoomRequest,
+  type JoinRoomRequest,
+  type PlayerIdentity,
+  type PublicRoomListItem,
+  type PublicRoomsQuery,
+  type RoomMemberPublic,
+  type RoomMembersQuery,
+  RoomSeriesScoreEntrySchema,
+  type RoomSeriesScoreEntry,
+  type RoomSnapshot,
+  type RoomSummary,
+  STAGE_TYPE_BY_PLAY_MODE,
+  type StageBrief,
+  type TournamentBrief,
+  validateModeCompatibility,
 } from '@thanhgaming/contracts';
 import { DomainException } from '../../common/errors/domain.exception.js';
 import type { AuthenticatedActor } from '../../common/http/request-context.js';
@@ -19,7 +26,8 @@ import { PasswordHasherService } from '../../common/security/password-hasher.js'
 import { RateLimiterService } from '../../common/security/rate-limiter.service.js';
 import { PrismaService } from '../../database/prisma.module.js';
 import { AuditService } from '../audit/audit.module.js';
-import { AuthService, generateRandomUserName } from '../auth/auth.service.js';
+import { AuthService, generateRandomUserName, isBotTokenHash } from '../auth/auth.service.js';
+import { GameRegistryService } from '../engines/game-registry.service.js';
 import { RealtimeEventsBus } from '../realtime/realtime-bus.service.js';
 
 const ROOM_TTL_MS = 3 * 60 * 60 * 1000;
@@ -27,10 +35,18 @@ const EPHEMERAL_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_CODE_LENGTH = 8;
+const BOT_NAME_POOL = [
+  'Bot Cáo Tinh Ranh',
+  'Bot Mèo Thần Tài',
+  'Bot Kỳ Vương',
+  'Bot Sấm Chớp',
+  'Bot Rồng Nhỏ',
+  'Bot Cú Đêm',
+] as const;
 const UUID_FORMAT_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-export function generateRoomCode(): string {
+function generateRoomCode(): string {
   let code = '';
   for (let i = 0; i < ROOM_CODE_LENGTH; i += 1) {
     code += ROOM_CODE_ALPHABET[randomInt(0, ROOM_CODE_ALPHABET.length)];
@@ -54,6 +70,37 @@ function isPlatformAdmin(actor: AuthenticatedActor | null): boolean {
   );
 }
 
+function asObj(val: unknown): Record<string, unknown> {
+  return typeof val === 'object' && val !== null && !Array.isArray(val)
+    ? (val as Record<string, unknown>)
+    : {};
+}
+
+export interface ParsedRoomSettings {
+  readonly isBracket: boolean;
+  readonly turnDurationSeconds: number;
+  readonly seriesScores: RoomSeriesScoreEntry[];
+}
+
+export function parseRoomSettings(raw: unknown): ParsedRoomSettings {
+  const obj = asObj(raw);
+  const isBracket = obj['isBracket'] === true;
+  const rawTurn = obj['turnDurationSeconds'];
+  const turnDurationSeconds =
+    typeof rawTurn === 'number' && Number.isFinite(rawTurn)
+      ? Math.min(90, Math.max(10, Math.round(rawTurn)))
+      : 25;
+  const rawScores = Array.isArray(obj['seriesScores']) ? obj['seriesScores'] : [];
+  const seriesScores: RoomSeriesScoreEntry[] = [];
+  for (const item of rawScores) {
+    const parsed = RoomSeriesScoreEntrySchema.safeParse(item);
+    if (parsed.success) {
+      seriesScores.push(parsed.data);
+    }
+  }
+  return { isBracket, turnDurationSeconds, seriesScores };
+}
+
 interface LockedRoomRow {
   readonly id: string;
   readonly room_code: string;
@@ -67,6 +114,7 @@ interface LockedRoomRow {
   readonly max_players: number;
   readonly allow_guests: boolean;
   readonly allow_spectators: boolean;
+  readonly settings?: unknown;
   readonly created_at: Date;
 }
 
@@ -81,6 +129,7 @@ export class RoomsService {
     @Inject(AuthService) private readonly authService: AuthService,
     @Inject(AuditService) private readonly auditService: AuditService,
     @Inject(RealtimeEventsBus) private readonly realtimeBus: RealtimeEventsBus,
+    @Inject(GameRegistryService) private readonly gameRegistry: GameRegistryService,
   ) {}
 
   private triggerBackgroundSweep(): void {
@@ -105,7 +154,7 @@ export class RoomsService {
     await this.prismaService.db.player.deleteMany({
       where: {
         authUserId: null,
-        createdAt: { lt: guestCutoff },
+        OR: [{ createdAt: { lt: guestCutoff } }, { guestTokenHash: { startsWith: 'bot:' } }],
         ownedRooms: { none: {} },
         roomMemberships: { none: {} },
       },
@@ -140,12 +189,153 @@ export class RoomsService {
       );
     }
 
+    // Pre-validate atomic initialStages & game-specific seat bounds BEFORE opening DB transaction
+    const preparedStages: {
+      readonly stageNumber: number;
+      readonly name: string;
+      readonly gameVersionId: string;
+      readonly stageType: 'head_to_head_bracket' | 'completion_elimination' | 'score_leaderboard';
+      readonly participantFormat:
+        'solo' | 'one_vs_one' | 'two_vs_two' | 'free_for_all' | 'team_vs_team';
+      readonly durationSeconds: number;
+      readonly maxAttempts: number;
+      readonly gameConfig: Record<string, unknown>;
+      readonly scoringRule: Record<string, unknown>;
+      readonly advancementRule: AdvancementRule;
+    }[] = [];
+
+    if (input.initialStages && input.initialStages.length > 0) {
+      if (input.playMode === 'head_to_head' && input.initialStages.length > 1) {
+        throw new DomainException(
+          'VALIDATION_ERROR',
+          'Phòng Đối kháng / Bàn nhiều người chỉ cấu hình 1 trò chơi cố định cho bàn đó.',
+          HttpStatus.UNPROCESSABLE_ENTITY,
+        );
+      }
+
+      const stageType = STAGE_TYPE_BY_PLAY_MODE[input.playMode];
+
+      for (let idx = 0; idx < input.initialStages.length; idx += 1) {
+        const stInput = input.initialStages[idx]!;
+        const gv = await this.prismaService.db.gameVersion.findUnique({
+          where: { id: stInput.gameVersionId },
+          include: { game: { select: { gameKey: true, name: true, isActive: true } } },
+        });
+
+        if (!gv || !gv.isPublished || !gv.game.isActive) {
+          throw new DomainException(
+            'NOT_FOUND',
+            'Phiên bản trò chơi đã chọn không khả dụng.',
+            HttpStatus.NOT_FOUND,
+          );
+        }
+
+        const compat = validateModeCompatibility({
+          roomPlayMode: input.playMode,
+          stagePlayMode: input.playMode,
+          stageType,
+          participantFormat: stInput.participantFormat,
+          supportedPlayModes: gv.supportedPlayModes,
+          supportedFormats: gv.supportedFormats,
+        });
+
+        if (!compat.valid) {
+          throw new DomainException(
+            compat.code === 'PARTICIPANT_FORMAT_UNSUPPORTED'
+              ? 'PARTICIPANT_FORMAT_UNSUPPORTED'
+              : 'GAME_MODE_INCOMPATIBLE',
+            compat.message,
+            HttpStatus.UNPROCESSABLE_ENTITY,
+          );
+        }
+
+        if (idx === 0) {
+          if (input.playMode === 'head_to_head') {
+            if (stInput.participantFormat === 'free_for_all') {
+              if (input.maxPlayers < gv.minPlayers || input.maxPlayers > gv.maxPlayers) {
+                throw new DomainException(
+                  'PLAYER_COUNT_OUT_OF_RANGE',
+                  `Trò chơi ${gv.game.name} yêu cầu số ghế trên bàn từ ${gv.minPlayers} đến ${gv.maxPlayers} người.`,
+                  HttpStatus.UNPROCESSABLE_ENTITY,
+                );
+              }
+            } else if (stInput.participantFormat === 'one_vs_one') {
+              if (input.isBracket) {
+                if (input.maxPlayers < 4 || input.maxPlayers > 64) {
+                  throw new DomainException(
+                    'PLAYER_COUNT_OUT_OF_RANGE',
+                    'Giải đấu nhánh loại trực tiếp 1v1 yêu cầu từ 4 đến 64 người tham gia.',
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                  );
+                }
+              } else if (input.maxPlayers !== 2) {
+                throw new DomainException(
+                  'PLAYER_COUNT_OUT_OF_RANGE',
+                  `Bàn đấu tay đôi ${gv.game.name} cố định đúng 2 ghế chơi (bật Giải đấu nhánh nếu muốn mở 4–64 người).`,
+                  HttpStatus.UNPROCESSABLE_ENTITY,
+                );
+              }
+            }
+          } else if (input.maxPlayers < 1 || input.maxPlayers > 1000) {
+            throw new DomainException(
+              'PLAYER_COUNT_OUT_OF_RANGE',
+              'Số người chơi tối đa của phòng giải đấu phải từ 1 đến 1000.',
+              HttpStatus.UNPROCESSABLE_ENTITY,
+            );
+          }
+        }
+
+        const validatedConfig = this.gameRegistry.validateStageGameConfig(
+          gv.game.gameKey,
+          gv.version,
+          input.playMode,
+          { ...asObj(gv.defaultConfig), ...stInput.gameConfig },
+        );
+
+        const defaultAdvancement: AdvancementRule =
+          input.playMode === 'head_to_head'
+            ? { type: 'bracket_winner' }
+            : idx === input.initialStages.length - 1
+              ? { type: 'top_n', value: 1 }
+              : { type: 'top_percent', value: 50 };
+
+        const scoringRule =
+          input.playMode === 'score_attack'
+            ? {
+                primaryMetric: 'score',
+                direction: 'desc',
+                aggregation: stInput.scoreAggregation ?? 'best',
+              }
+            : input.playMode === 'elimination'
+              ? { primaryMetric: 'elapsedMs', direction: 'asc' }
+              : { primaryMetric: 'match_win', direction: 'desc' };
+
+        preparedStages.push({
+          stageNumber: idx + 1,
+          name: stInput.name,
+          gameVersionId: gv.id,
+          stageType,
+          participantFormat: stInput.participantFormat,
+          durationSeconds: stInput.durationSeconds,
+          maxAttempts: input.playMode === 'head_to_head' ? 1 : stInput.maxAttempts,
+          gameConfig: validatedConfig,
+          scoringRule,
+          advancementRule: stInput.advancementRule ?? defaultAdvancement,
+        });
+      }
+    }
+
     // Hash password BEFORE opening DB transaction so Argon2id never holds a DB connection
     const passwordHash = input.password
       ? await this.passwordHasher.hashPassword(input.password)
       : null;
 
     const expiresAt = new Date(Date.now() + ROOM_TTL_MS);
+    const roomSettings = {
+      isBracket: input.isBracket,
+      turnDurationSeconds: input.turnDurationSeconds,
+      seriesScores: [] as RoomSeriesScoreEntry[],
+    };
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const roomCode = generateRoomCode();
@@ -170,6 +360,7 @@ export class RoomsService {
                 displayName: updatedGuest.displayName,
                 avatarUrl: updatedGuest.avatarUrl,
                 isGuest: true,
+                isBot: false,
                 platformRoles: [],
               };
             } else {
@@ -198,6 +389,7 @@ export class RoomsService {
               maxPlayers: input.maxPlayers,
               allowGuests: input.allowGuests,
               allowSpectators: input.allowSpectators,
+              settings: roomSettings as unknown as Prisma.InputJsonObject,
               expiresAt,
             },
           });
@@ -223,6 +415,26 @@ export class RoomsService {
             },
             select: { id: true },
           });
+
+          for (const st of preparedStages) {
+            await tx.tournamentStage.create({
+              data: {
+                tournamentId: tournament.id,
+                stageNumber: st.stageNumber,
+                name: st.name,
+                gameVersionId: st.gameVersionId,
+                stageType: st.stageType,
+                playMode: input.playMode,
+                participantFormat: st.participantFormat,
+                durationSeconds: st.durationSeconds,
+                maxAttempts: st.maxAttempts,
+                gameConfig: st.gameConfig as Prisma.InputJsonObject,
+                scoringRule: st.scoringRule as Prisma.InputJsonObject,
+                advancementRule: st.advancementRule as Prisma.InputJsonObject,
+                status: st.stageNumber === 1 ? 'ready' : 'draft',
+              },
+            });
+          }
 
           if (!resolvedPlayer.isGuest) {
             await this.auditService.record(
@@ -260,6 +472,9 @@ export class RoomsService {
               activePlayers: 1,
               allowGuests: room.allowGuests,
               allowSpectators: room.allowSpectators,
+              isBracket: roomSettings.isBracket,
+              turnDurationSeconds: roomSettings.turnDurationSeconds,
+              seriesScores: [],
               ownerPlayerId: room.ownerPlayerId,
               tournamentId: tournament.id,
               viewerRole: 'owner',
@@ -346,7 +561,7 @@ export class RoomsService {
       const lockedRows = await tx.$queryRaw<LockedRoomRow[]>`
         SELECT id, room_code, name, description, visibility, password_hash,
                owner_player_id, play_mode, status, max_players,
-               allow_guests, allow_spectators, created_at
+               allow_guests, allow_spectators, settings, created_at
         FROM rooms
         WHERE id = ${preflightRoom.id}::uuid
         FOR UPDATE
@@ -398,6 +613,7 @@ export class RoomsService {
             displayName: updatedGuest.displayName,
             avatarUrl: updatedGuest.avatarUrl,
             isGuest: true,
+            isBot: false,
             platformRoles: [],
           };
         } else {
@@ -444,15 +660,18 @@ export class RoomsService {
         where: {
           roomId: lockedRoom.id,
           status: 'active',
-          role: { not: 'spectator' },
+          role: { notIn: ['spectator', 'referee'] },
         },
       });
 
+      const isRoomOwnerPlayer = resolvedPlayer.id === lockedRoom.owner_player_id;
       let targetRole: RoomMemberRole = isAlreadyCompetitor
         ? existingMember.role
         : input.asSpectator
           ? 'spectator'
-          : 'player';
+          : isRoomOwnerPlayer
+            ? 'owner'
+            : 'player';
       let autoSeatedAsSpectator = false;
 
       if (!isAlreadyCompetitor && targetRole !== 'spectator') {
@@ -515,6 +734,8 @@ export class RoomsService {
           ? currentActivePlayers + 1
           : currentActivePlayers;
 
+      const parsedSettings = parseRoomSettings(lockedRoom.settings);
+
       return {
         issuedGuestJwt,
         autoSeatedAsSpectator,
@@ -532,6 +753,9 @@ export class RoomsService {
           activePlayers: finalActivePlayers,
           allowGuests: lockedRoom.allow_guests,
           allowSpectators: lockedRoom.allow_spectators,
+          isBracket: parsedSettings.isBracket,
+          turnDurationSeconds: parsedSettings.turnDurationSeconds,
+          seriesScores: parsedSettings.seriesScores,
           ownerPlayerId: lockedRoom.owner_player_id,
           tournamentId: tournament?.id ?? null,
           viewerRole: memberRow.role,
@@ -543,6 +767,7 @@ export class RoomsService {
           displayName: resolvedPlayer.displayName,
           avatarUrl: resolvedPlayer.avatarUrl,
           isGuest: resolvedPlayer.isGuest,
+          isBot: false,
           role: memberRow.role,
           status: memberRow.status,
           isReady: memberRow.isReady,
@@ -590,6 +815,7 @@ export class RoomsService {
     const activePlayers = await this.prismaService.db.roomMember.count({
       where: { roomId: room.id, status: 'active', role: { not: 'spectator' } },
     });
+    const parsedSettings = parseRoomSettings(room.settings);
 
     return {
       id: room.id,
@@ -604,11 +830,71 @@ export class RoomsService {
       activePlayers,
       allowGuests: room.allowGuests,
       allowSpectators: room.allowSpectators,
+      isBracket: parsedSettings.isBracket,
+      turnDurationSeconds: parsedSettings.turnDurationSeconds,
+      seriesScores: parsedSettings.seriesScores,
       ownerPlayerId: room.ownerPlayerId,
       tournamentId: room.tournament?.id ?? null,
       viewerRole: isActiveMember ? (viewerMembership?.role ?? null) : null,
       createdAt: room.createdAt.toISOString(),
     };
+  }
+
+  async listPublicRooms(query: PublicRoomsQuery): Promise<PublicRoomListItem[]> {
+    const now = new Date();
+    const rooms = await this.prismaService.db.room.findMany({
+      where: {
+        visibility: 'public',
+        status: { in: ['waiting', 'running'] },
+        ...(query.playMode ? { playMode: query.playMode } : {}),
+        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      },
+      include: {
+        owner: { select: { displayName: true } },
+        _count: {
+          select: {
+            members: {
+              where: { status: 'active', role: { notIn: ['spectator', 'referee'] } },
+            },
+          },
+        },
+        tournament: {
+          include: {
+            stages: {
+              orderBy: { stageNumber: 'asc' },
+              take: 1,
+              include: {
+                gameVersion: {
+                  include: { game: { select: { gameKey: true, name: true } } },
+                },
+              },
+            },
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: query.limit,
+    });
+
+    return rooms.map((r) => {
+      const firstStage = r.tournament?.stages[0] ?? null;
+      return {
+        id: r.id,
+        roomCode: r.roomCode,
+        name: r.name,
+        playMode: r.playMode,
+        participantFormat: firstStage?.participantFormat ?? null,
+        gameKey: firstStage?.gameVersion.game.gameKey ?? null,
+        gameName: firstStage?.gameVersion.game.name ?? null,
+        status: r.status === 'running' ? 'running' : 'waiting',
+        hasPassword: Boolean(r.passwordHash),
+        activePlayers: r._count.members,
+        maxPlayers: r.maxPlayers,
+        allowSpectators: r.allowSpectators,
+        hostDisplayName: r.owner.displayName,
+        createdAt: r.createdAt.toISOString(),
+      };
+    });
   }
 
   async listRoomMembers(
@@ -627,6 +913,7 @@ export class RoomsService {
             displayName: true,
             avatarUrl: true,
             authUserId: true,
+            guestTokenHash: true,
           },
         },
       },
@@ -641,17 +928,21 @@ export class RoomsService {
 
     return {
       nextCursor,
-      items: slice.map((m) => ({
-        memberId: m.id,
-        playerId: m.player.id,
-        displayName: m.player.displayName,
-        avatarUrl: m.player.avatarUrl,
-        isGuest: m.player.authUserId === null,
-        role: m.role,
-        status: m.status,
-        isReady: m.isReady,
-        joinedAt: m.joinedAt.toISOString(),
-      })),
+      items: slice.map((m) => {
+        const isBot = isBotTokenHash(m.player.guestTokenHash);
+        return {
+          memberId: m.id,
+          playerId: m.player.id,
+          displayName: m.player.displayName,
+          avatarUrl: m.player.avatarUrl,
+          isGuest: m.player.authUserId === null && !isBot,
+          isBot,
+          role: m.role,
+          status: m.status,
+          isReady: m.isReady,
+          joinedAt: m.joinedAt.toISOString(),
+        };
+      }),
     };
   }
 
@@ -673,7 +964,11 @@ export class RoomsService {
       );
     }
 
-    if (membership.role === 'owner') {
+    const roomOwnerRow = await this.prismaService.db.room.findUnique({
+      where: { id: roomId },
+      select: { ownerPlayerId: true },
+    });
+    if (membership.role === 'owner' || roomOwnerRow?.ownerPlayerId === actor.player.id) {
       throw new DomainException(
         'STAGE_INVALID_STATE',
         'Chủ phòng (Owner) không thể rời phòng trực tiếp; vui lòng đóng phòng.',
@@ -692,6 +987,7 @@ export class RoomsService {
       displayName: membership.player.displayName,
       avatarUrl: membership.player.avatarUrl,
       isGuest: membership.player.authUserId === null,
+      isBot: false,
       role: updated.role,
       status: updated.status,
       isReady: updated.isReady,
@@ -777,11 +1073,27 @@ export class RoomsService {
       }
     });
 
+    const roomMembersBeforeClose = await this.prismaService.db.roomMember.findMany({
+      where: { roomId: room.id, status: 'active' },
+      include: {
+        player: { select: { id: true, guestTokenHash: true } },
+      },
+    });
+    const botPlayerIds = roomMembersBeforeClose
+      .filter((m) => isBotTokenHash(m.player.guestTokenHash))
+      .map((m) => m.player.id);
+
     const closedSummary = await this.getRoomSummary(room.id, actor);
 
     // For ephemeral Guest-hosted rooms, delete the room record completely so 0 bytes remain in DB
     if (actor.player.isGuest) {
       await this.prismaService.db.room.delete({ where: { id: room.id } }).catch(() => undefined);
+    }
+
+    if (botPlayerIds.length > 0) {
+      await this.prismaService.db.player
+        .deleteMany({ where: { id: { in: botPlayerIds } } })
+        .catch(() => undefined);
     }
 
     this.realtimeBus.emitToRoom(room.id, 'tournament:updated', {
@@ -849,6 +1161,7 @@ export class RoomsService {
           displayName: member.player.displayName,
           avatarUrl: member.player.avatarUrl,
           isGuest: member.player.authUserId === null,
+          isBot: false,
           role: member.role,
           status: member.status,
           isReady: member.isReady,
@@ -895,6 +1208,7 @@ export class RoomsService {
         displayName: member.player.displayName,
         avatarUrl: member.player.avatarUrl,
         isGuest: member.player.authUserId === null,
+        isBot: false,
         role: updated.role,
         status: updated.status,
         isReady: updated.isReady,
@@ -905,6 +1219,189 @@ export class RoomsService {
     this.realtimeBus.emitToRoom(roomId, 'room:member:updated', switched);
     this.realtimeBus.emitToRoom(roomId, 'tournament:updated', { roomId });
     return switched;
+  }
+
+  async addBotMember(
+    roomId: string,
+    actor: AuthenticatedActor,
+    customDisplayName?: string,
+  ): Promise<RoomMemberPublic> {
+    assertValidUuid(roomId, 'ROOM_NOT_FOUND');
+
+    const added = await this.prismaService.db.$transaction(async (tx) => {
+      const lockedRows = await tx.$queryRaw<LockedRoomRow[]>`
+        SELECT id, room_code, name, description, visibility, password_hash,
+               owner_player_id, play_mode, status, max_players,
+               allow_guests, allow_spectators, settings, created_at
+        FROM rooms
+        WHERE id = ${roomId}::uuid
+        FOR UPDATE
+      `;
+      const lockedRoom = lockedRows[0];
+      if (!lockedRoom) {
+        throw new DomainException('ROOM_NOT_FOUND', 'Không tìm thấy phòng.', HttpStatus.NOT_FOUND);
+      }
+
+      const actorMember = await tx.roomMember.findUnique({
+        where: { roomId_playerId: { roomId, playerId: actor.player.id } },
+        select: { role: true, status: true },
+      });
+      const canManage =
+        isPlatformAdmin(actor) ||
+        lockedRoom.owner_player_id === actor.player.id ||
+        (actorMember?.status === 'active' &&
+          (actorMember.role === 'owner' || actorMember.role === 'co_host'));
+
+      if (!canManage) {
+        throw new DomainException(
+          'ROLE_FORBIDDEN',
+          'Chỉ Chủ phòng hoặc Phó phòng mới được thêm Bot AI vào bàn.',
+          HttpStatus.FORBIDDEN,
+        );
+      }
+
+      if (lockedRoom.play_mode !== 'head_to_head') {
+        throw new DomainException(
+          'GAME_MODE_INCOMPATIBLE',
+          'Bot AI chỉ áp dụng cho các bàn Đối kháng & Party nhiều người.',
+          HttpStatus.UNPROCESSABLE_ENTITY,
+        );
+      }
+
+      if (lockedRoom.status !== 'waiting') {
+        throw new DomainException(
+          'STAGE_INVALID_STATE',
+          'Chỉ có thể thêm Bot AI khi bàn đang ở sảnh chờ.',
+          HttpStatus.CONFLICT,
+        );
+      }
+
+      const existingCompetitors = await tx.roomMember.findMany({
+        where: {
+          roomId: lockedRoom.id,
+          status: 'active',
+          role: { not: 'spectator' },
+        },
+        include: { player: { select: { displayName: true } } },
+      });
+
+      if (existingCompetitors.length >= lockedRoom.max_players) {
+        throw new DomainException(
+          'ROOM_FULL',
+          'Bàn chơi đã đủ số ghế tối đa.',
+          HttpStatus.CONFLICT,
+        );
+      }
+
+      const takenNames = new Set(existingCompetitors.map((m) => m.player.displayName));
+      const defaultName =
+        BOT_NAME_POOL.find((n) => !takenNames.has(n)) ??
+        `Bot Đấu Thủ #${existingCompetitors.length + 1}`;
+      const chosenName = customDisplayName ?? defaultName;
+
+      const botPlayer = await tx.player.create({
+        data: {
+          displayName: chosenName,
+          guestTokenHash: `bot:${lockedRoom.id}:${randomInt(100_000, 999_999)}`,
+        },
+      });
+
+      const member = await tx.roomMember.create({
+        data: {
+          roomId: lockedRoom.id,
+          playerId: botPlayer.id,
+          role: 'player',
+          status: 'active',
+          isReady: true,
+        },
+      });
+
+      return {
+        memberId: member.id,
+        playerId: botPlayer.id,
+        displayName: botPlayer.displayName,
+        avatarUrl: null,
+        isGuest: false,
+        isBot: true,
+        role: member.role,
+        status: member.status,
+        isReady: true,
+        joinedAt: member.joinedAt.toISOString(),
+      };
+    });
+
+    this.realtimeBus.emitToRoom(roomId, 'room:member:joined', added);
+    return added;
+  }
+
+  async removeBotMember(
+    roomId: string,
+    botPlayerId: string,
+    actor: AuthenticatedActor,
+  ): Promise<{ readonly removed: true }> {
+    assertValidUuid(roomId, 'ROOM_NOT_FOUND');
+    assertValidUuid(botPlayerId, 'MEMBER_NOT_FOUND');
+
+    await this.prismaService.db.$transaction(async (tx) => {
+      const [room, actorMember, targetMember] = await Promise.all([
+        tx.room.findUnique({
+          where: { id: roomId },
+          select: { id: true, ownerPlayerId: true, status: true },
+        }),
+        tx.roomMember.findUnique({
+          where: { roomId_playerId: { roomId, playerId: actor.player.id } },
+          select: { role: true, status: true },
+        }),
+        tx.roomMember.findUnique({
+          where: { roomId_playerId: { roomId, playerId: botPlayerId } },
+          include: { player: { select: { id: true, guestTokenHash: true } } },
+        }),
+      ]);
+
+      if (!room) {
+        throw new DomainException('ROOM_NOT_FOUND', 'Không tìm thấy phòng.', HttpStatus.NOT_FOUND);
+      }
+
+      const canManage =
+        isPlatformAdmin(actor) ||
+        room.ownerPlayerId === actor.player.id ||
+        (actorMember?.status === 'active' &&
+          (actorMember.role === 'owner' || actorMember.role === 'co_host'));
+
+      if (!canManage) {
+        throw new DomainException(
+          'ROLE_FORBIDDEN',
+          'Chỉ Chủ phòng hoặc Phó phòng mới được xóa Bot AI.',
+          HttpStatus.FORBIDDEN,
+        );
+      }
+
+      if (room.status !== 'waiting') {
+        throw new DomainException(
+          'STAGE_INVALID_STATE',
+          'Không thể xóa Bot AI khi ván đấu đang diễn ra.',
+          HttpStatus.CONFLICT,
+        );
+      }
+
+      if (!targetMember || !isBotTokenHash(targetMember.player.guestTokenHash)) {
+        throw new DomainException(
+          'MEMBER_NOT_FOUND',
+          'Không tìm thấy Bot AI này trên bàn.',
+          HttpStatus.NOT_FOUND,
+        );
+      }
+
+      await tx.roomMember.delete({ where: { id: targetMember.id } });
+      await tx.player.delete({ where: { id: botPlayerId } }).catch(() => undefined);
+    });
+
+    this.realtimeBus.emitToRoom(roomId, 'room:member:left', {
+      roomId,
+      playerId: botPlayerId,
+      reason: 'kicked',
+    });
+    return { removed: true };
   }
 
   async moderateMember(params: {
@@ -929,7 +1426,15 @@ export class RoomsService {
         tx.roomMember.findUnique({
           where: { roomId_playerId: { roomId, playerId: targetPlayerId } },
           include: {
-            player: { select: { id: true, displayName: true, avatarUrl: true, authUserId: true } },
+            player: {
+              select: {
+                id: true,
+                displayName: true,
+                avatarUrl: true,
+                authUserId: true,
+                guestTokenHash: true,
+              },
+            },
           },
         }),
       ]);
@@ -939,17 +1444,27 @@ export class RoomsService {
       }
 
       const isAdmin = isPlatformAdmin(actor);
-      const actorRole = actorMember?.status === 'active' ? actorMember.role : null;
+      const isCanonicalOwner = room.ownerPlayerId === actor.player.id;
+      const actorRole = isCanonicalOwner
+        ? 'owner'
+        : actorMember?.status === 'active'
+          ? actorMember.role
+          : null;
 
       if (action === 'ban') {
-        if (actorRole !== 'owner' && !isAdmin) {
+        if (!isCanonicalOwner && actorRole !== 'owner' && !isAdmin) {
           throw new DomainException(
             'ROLE_FORBIDDEN',
             'Chỉ Chủ phòng (Owner) hoặc Admin mới có quyền cấm (ban) thành viên.',
             HttpStatus.FORBIDDEN,
           );
         }
-      } else if (actorRole !== 'owner' && actorRole !== 'co_host' && !isAdmin) {
+      } else if (
+        !isCanonicalOwner &&
+        actorRole !== 'owner' &&
+        actorRole !== 'co_host' &&
+        !isAdmin
+      ) {
         throw new DomainException(
           'ROLE_FORBIDDEN',
           'Bạn không có quyền mời thành viên rời phòng.',
@@ -965,7 +1480,7 @@ export class RoomsService {
         );
       }
 
-      if (targetMember.role === 'owner') {
+      if (targetMember.role === 'owner' || targetMember.playerId === room.ownerPlayerId) {
         throw new DomainException(
           'ROLE_FORBIDDEN',
           'Không thể kick hoặc ban Chủ phòng (Owner).',
@@ -1008,12 +1523,14 @@ export class RoomsService {
         tx,
       );
 
+      const isTargetBot = isBotTokenHash(targetMember.player.guestTokenHash);
       return {
         memberId: updated.id,
         playerId: targetMember.player.id,
         displayName: targetMember.player.displayName,
         avatarUrl: targetMember.player.avatarUrl,
-        isGuest: targetMember.player.authUserId === null,
+        isGuest: targetMember.player.authUserId === null && !isTargetBot,
+        isBot: isTargetBot,
         role: updated.role,
         status: updated.status,
         isReady: updated.isReady,
@@ -1042,11 +1559,22 @@ export class RoomsService {
 
     const roleUpdated = await this.prismaService.db.$transaction(async (tx) => {
       const [room, targetMember] = await Promise.all([
-        tx.room.findUnique({ where: { id: roomId }, select: { id: true, ownerPlayerId: true } }),
+        tx.room.findUnique({
+          where: { id: roomId },
+          select: { id: true, ownerPlayerId: true, status: true, maxPlayers: true },
+        }),
         tx.roomMember.findUnique({
           where: { roomId_playerId: { roomId, playerId: targetPlayerId } },
           include: {
-            player: { select: { id: true, displayName: true, avatarUrl: true, authUserId: true } },
+            player: {
+              select: {
+                id: true,
+                displayName: true,
+                avatarUrl: true,
+                authUserId: true,
+                guestTokenHash: true,
+              },
+            },
           },
         }),
       ]);
@@ -1073,7 +1601,7 @@ export class RoomsService {
         );
       }
 
-      if (targetMember.role === 'owner') {
+      if (targetMember.role === 'owner' || targetMember.playerId === room.ownerPlayerId) {
         throw new DomainException(
           'ROLE_FORBIDDEN',
           'Không thể thay đổi vai trò của Chủ phòng (Owner).',
@@ -1087,6 +1615,32 @@ export class RoomsService {
           'Không thể cấp quyền Co-host cho người chơi Khách (Guest); thành viên phải có tài khoản.',
           HttpStatus.FORBIDDEN,
         );
+      }
+
+      const wasNonCompetitor = targetMember.role === 'spectator' || targetMember.role === 'referee';
+      const becomesCompetitor = newRole === 'player' || newRole === 'co_host';
+      if (wasNonCompetitor !== !becomesCompetitor && room.status !== 'waiting') {
+        throw new DomainException(
+          'STAGE_INVALID_STATE',
+          'Ván đấu đang diễn ra, chỉ có thể đổi ghế khi phòng ở trạng thái chờ.',
+          HttpStatus.CONFLICT,
+        );
+      }
+      if (wasNonCompetitor && becomesCompetitor) {
+        const activeCompetitors = await tx.roomMember.count({
+          where: {
+            roomId: room.id,
+            status: 'active',
+            role: { notIn: ['spectator', 'referee'] },
+          },
+        });
+        if (activeCompetitors >= room.maxPlayers) {
+          throw new DomainException(
+            'ROOM_FULL',
+            'Ghế thi đấu đã đủ người, hãy nhường ghế trước khi cấp quyền thi đấu.',
+            HttpStatus.CONFLICT,
+          );
+        }
       }
 
       const updated = await tx.roomMember.update({
@@ -1111,12 +1665,14 @@ export class RoomsService {
         tx,
       );
 
+      const isTargetBot = isBotTokenHash(targetMember.player.guestTokenHash);
       return {
         memberId: updated.id,
         playerId: targetMember.player.id,
         displayName: targetMember.player.displayName,
         avatarUrl: targetMember.player.avatarUrl,
-        isGuest: targetMember.player.authUserId === null,
+        isGuest: targetMember.player.authUserId === null && !isTargetBot,
+        isBot: isTargetBot,
         role: updated.role,
         status: updated.status,
         isReady: updated.isReady,
@@ -1180,6 +1736,7 @@ export class RoomsService {
       displayName: membership.player.displayName,
       avatarUrl: membership.player.avatarUrl,
       isGuest: membership.player.authUserId === null,
+      isBot: false,
       role: updated.role,
       status: updated.status,
       isReady: updated.isReady,
@@ -1225,6 +1782,7 @@ export class RoomsService {
               displayName: true,
               avatarUrl: true,
               authUserId: true,
+              guestTokenHash: true,
             },
           },
         },
@@ -1262,11 +1820,18 @@ export class RoomsService {
       const inSlice = memberRows.find((m) => m.playerId === viewer.player.id);
       if (inSlice) {
         viewerRole = inSlice.role;
-      } else if (memberRows.length === 100) {
+      } else {
         const extraLookup = await this.prismaService.db.roomMember.findUnique({
           where: { roomId_playerId: { roomId: room.id, playerId: viewer.player.id } },
           select: { role: true, status: true },
         });
+        if (extraLookup?.status === 'banned' && !isPlatformAdmin(viewer)) {
+          throw new DomainException(
+            'ROLE_FORBIDDEN',
+            'Bạn đã bị chặn khỏi phòng chơi này.',
+            HttpStatus.FORBIDDEN,
+          );
+        }
         if (extraLookup?.status === 'active') {
           viewerRole = extraLookup.role;
         }
@@ -1279,22 +1844,37 @@ export class RoomsService {
 
     const activePlayers =
       memberRows.length < 100
-        ? memberRows.filter((m) => m.role !== 'spectator').length
+        ? memberRows.filter((m) => m.role !== 'spectator' && m.role !== 'referee').length
         : await this.prismaService.db.roomMember.count({
-            where: { roomId: room.id, status: 'active', role: { not: 'spectator' } },
+            where: { roomId: room.id, status: 'active', role: { notIn: ['spectator', 'referee'] } },
           });
 
-    const members: RoomMemberPublic[] = memberRows.map((m) => ({
-      memberId: m.id,
-      playerId: m.player.id,
-      displayName: m.player.displayName,
-      avatarUrl: m.player.avatarUrl,
-      isGuest: m.player.authUserId === null,
-      role: m.role,
-      status: m.status,
-      isReady: m.isReady,
-      joinedAt: m.joinedAt.toISOString(),
-    }));
+    // Redact live room details for unjoined outsiders if public room has a password or disables spectators
+    const redactForJoinGate =
+      room.visibility === 'public' &&
+      viewerRole === null &&
+      !isPlatformAdmin(viewer) &&
+      (Boolean(room.passwordHash) || !room.allowSpectators);
+
+    const members: RoomMemberPublic[] = redactForJoinGate
+      ? []
+      : memberRows.map((m) => {
+          const isBot = isBotTokenHash(m.player.guestTokenHash);
+          return {
+            memberId: m.id,
+            playerId: m.player.id,
+            displayName: m.player.displayName,
+            avatarUrl: m.player.avatarUrl,
+            isGuest: m.player.authUserId === null && !isBot,
+            isBot,
+            role: m.role,
+            status: m.status,
+            isReady: m.isReady,
+            joinedAt: m.joinedAt.toISOString(),
+          };
+        });
+
+    const parsedSettings = parseRoomSettings(room.settings);
 
     const roomSummary: RoomSummary = {
       id: room.id,
@@ -1309,6 +1889,9 @@ export class RoomsService {
       activePlayers,
       allowGuests: room.allowGuests,
       allowSpectators: room.allowSpectators,
+      isBracket: parsedSettings.isBracket,
+      turnDurationSeconds: parsedSettings.turnDurationSeconds,
+      seriesScores: parsedSettings.seriesScores,
       ownerPlayerId: room.ownerPlayerId,
       tournamentId: tournamentRow?.id ?? null,
       viewerRole,
@@ -1366,10 +1949,30 @@ export class RoomsService {
     return {
       room: roomSummary,
       members,
-      onlinePlayerIds: this.realtimeBus.getOnlinePlayerIds(resolvedRoomId),
-      tournament: tournamentBrief,
-      currentStage,
+      onlinePlayerIds: redactForJoinGate ? [] : this.realtimeBus.getOnlinePlayerIds(resolvedRoomId),
+      tournament: redactForJoinGate ? null : tournamentBrief,
+      currentStage: redactForJoinGate ? null : currentStage,
       serverNow: new Date().toISOString(),
     };
+  }
+
+  async assertActiveRoomMember(roomId: string, playerId: string): Promise<void> {
+    assertValidUuid(roomId, 'ROOM_NOT_FOUND');
+    const member = await this.prismaService.db.roomMember.findUnique({
+      where: {
+        roomId_playerId: {
+          roomId,
+          playerId,
+        },
+      },
+      select: { status: true },
+    });
+    if (member?.status !== 'active') {
+      throw new DomainException(
+        'ROLE_FORBIDDEN',
+        'Bạn cần tham gia phòng này để thả biểu cảm.',
+        HttpStatus.FORBIDDEN,
+      );
+    }
   }
 }

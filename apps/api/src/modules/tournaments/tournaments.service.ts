@@ -5,28 +5,37 @@ import {
   type AdvancementRule,
   AdvancementRuleSchema,
   type CreateStageRequest,
+  type DrawAndGuessAuthoritativeState,
+  type DrawCanvasCommand,
   type LeaderboardRow,
   type MatchActionRequest,
   type MatchSidePublic,
   type MatchView,
   type PlayerAttemptView,
   type PlayerStageSessionView,
+  type RoomSeriesScoreEntry,
   STAGE_TYPE_BY_PLAY_MODE,
   type ScoreAggregation,
   ScoreAggregationSchema,
   type StageBrief,
   type StageLeaderboardView,
+  computeTargetHintCount,
   validateModeCompatibility,
 } from '@thanhgaming/contracts';
 import { DomainException } from '../../common/errors/domain.exception.js';
 import type { AuthenticatedActor } from '../../common/http/request-context.js';
 import { PrismaService } from '../../database/prisma.module.js';
 import { AuditService } from '../audit/audit.module.js';
-import { EliminationEngineService } from '../engines/elimination-engine.service.js';
+import { isBotTokenHash } from '../auth/auth.service.js';
+import {
+  EliminationEngineService,
+  computeAdvancementQuota,
+} from '../engines/elimination-engine.service.js';
 import { GameRegistryService } from '../engines/game-registry.service.js';
 import { MatchEngineService } from '../engines/match-engine.service.js';
 import { ScoreEngineService } from '../engines/score-engine.service.js';
 import { RealtimeEventsBus } from '../realtime/realtime-bus.service.js';
+import { parseRoomSettings } from '../rooms/rooms.service.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -306,6 +315,20 @@ export class TournamentsService implements OnModuleDestroy {
     }
 
     await this.prismaService.db.tournamentStage.delete({ where: { id: stage.id } });
+    // If the deleted stage was 'ready', promote the next earliest 'draft' stage so the room never bricks!
+    if (stage.status === 'ready') {
+      const remaining = await this.prismaService.db.tournamentStage.findMany({
+        where: { tournamentId, status: 'draft' },
+        orderBy: { stageNumber: 'asc' },
+        take: 1,
+      });
+      if (remaining[0]) {
+        await this.prismaService.db.tournamentStage.update({
+          where: { id: remaining[0].id },
+          data: { status: 'ready' },
+        });
+      }
+    }
     this.realtimeBus.emitToRoom(stage.tournament.roomId, 'tournament:updated', {
       roomId: stage.tournament.roomId,
       tournamentId,
@@ -317,6 +340,7 @@ export class TournamentsService implements OnModuleDestroy {
     stageId: string,
     actor: AuthenticatedActor,
     requestId: string,
+    countdownSeconds = 0,
   ): Promise<StageBrief> {
     assertUuid(stageId);
 
@@ -325,7 +349,7 @@ export class TournamentsService implements OnModuleDestroy {
       include: {
         tournament: {
           include: {
-            room: { select: { id: true, status: true } },
+            room: { select: { id: true, status: true, settings: true } },
             stages: {
               orderBy: { stageNumber: 'asc' },
               select: { id: true, stageNumber: true, status: true },
@@ -365,8 +389,10 @@ export class TournamentsService implements OnModuleDestroy {
       }
     }
 
+    const safeCountdown = Math.min(30, Math.max(0, Math.floor(countdownSeconds)));
     const now = new Date();
-    const deadlineAt = new Date(now.getTime() + stage.durationSeconds * 1000);
+    const effectiveStartAt = new Date(now.getTime() + safeCountdown * 1000);
+    const deadlineAt = new Date(effectiveStartAt.getTime() + stage.durationSeconds * 1000);
     const stageSeed = `${stage.id}:${randomUUID().slice(0, 8)}`;
 
     const updatedStage = await this.prismaService.db.$transaction(async (tx) => {
@@ -375,9 +401,10 @@ export class TournamentsService implements OnModuleDestroy {
         orderBy: [{ seed: 'asc' }, { createdAt: 'asc' }],
       });
 
-      if (stage.stageNumber === 1 && stageParticipants.length === 0) {
+      const isFirstRemainingStage = stage.id === (stage.tournament.stages[0]?.id ?? stage.id);
+      if (isFirstRemainingStage && stageParticipants.length === 0) {
         const activeMembers = await tx.roomMember.findMany({
-          where: { roomId, status: 'active', role: { not: 'spectator' } },
+          where: { roomId, status: 'active', role: { notIn: ['spectator', 'referee'] } },
           orderBy: { joinedAt: 'asc' },
         });
 
@@ -446,16 +473,23 @@ export class TournamentsService implements OnModuleDestroy {
         );
       }
 
+      const roomSettings = parseRoomSettings(stage.tournament.room.settings);
+
       // Create sessions or table/bracket matches by playMode
       if (stage.playMode === 'head_to_head') {
-        if (stage.participantFormat === 'free_for_all' || stageParticipants.length <= 2) {
+        if (
+          stage.participantFormat === 'free_for_all' ||
+          (!roomSettings.isBracket && stageParticipants.length <= 2)
+        ) {
           await this.createSingleTableMatchInTx(tx, {
             stageId: stage.id,
             gameVersionId: stage.gameVersionId,
             gameKey: stage.gameVersion.game.gameKey,
             gameConfig: stage.gameConfig,
             participants: stageParticipants,
-            now,
+            seed: stageSeed,
+            turnDurationSeconds: roomSettings.turnDurationSeconds,
+            now: effectiveStartAt,
             deadlineAt,
           });
         } else {
@@ -466,13 +500,15 @@ export class TournamentsService implements OnModuleDestroy {
             gameKey: stage.gameVersion.game.gameKey,
             gameConfig: stage.gameConfig,
             participants: stageParticipants,
-            now,
+            seed: stageSeed,
+            turnDurationSeconds: roomSettings.turnDurationSeconds,
+            now: effectiveStartAt,
             deadlineAt,
           });
         }
       } else {
         for (const sp of stageParticipants) {
-          await tx.gameSession.create({
+          const createdSess = await tx.gameSession.create({
             data: {
               stageId: stage.id,
               scope: 'participant',
@@ -481,10 +517,22 @@ export class TournamentsService implements OnModuleDestroy {
               publicSeed: stageSeed,
               publicConfig: stage.gameConfig ?? {},
               status: 'started',
-              startedAt: now,
+              startedAt: effectiveStartAt,
               deadlineAt,
             },
           });
+
+          if (stage.playMode === 'elimination') {
+            await tx.gameAttempt.create({
+              data: {
+                sessionId: createdSess.id,
+                attemptNumber: 1,
+                idempotencyKey: randomUUID(),
+                status: 'started',
+                startedAt: effectiveStartAt,
+              },
+            });
+          }
         }
       }
 
@@ -503,8 +551,8 @@ export class TournamentsService implements OnModuleDestroy {
         data: {
           status: 'running',
           configLockedAt: now,
-          scheduledStartAt: now,
-          startedAt: now,
+          scheduledStartAt: effectiveStartAt,
+          startedAt: effectiveStartAt,
           deadlineAt,
         },
         include: {
@@ -536,6 +584,13 @@ export class TournamentsService implements OnModuleDestroy {
     });
 
     const brief = this.toStageBrief(updatedStage);
+    if (safeCountdown > 0) {
+      this.realtimeBus.emitToRoom(roomId, 'stage:countdown', {
+        stageId: updatedStage.id,
+        scheduledStartAt: effectiveStartAt.toISOString(),
+        serverNow: now.toISOString(),
+      });
+    }
     this.realtimeBus.emitToRoom(roomId, 'stage:started', brief);
     this.realtimeBus.emitToRoom(roomId, 'tournament:updated', { roomId });
     return brief;
@@ -549,6 +604,8 @@ export class TournamentsService implements OnModuleDestroy {
       readonly gameKey: string;
       readonly gameConfig: unknown;
       readonly participants: readonly { readonly id: string }[];
+      readonly seed: string;
+      readonly turnDurationSeconds: number;
       readonly now: Date;
       readonly deadlineAt: Date;
     },
@@ -576,7 +633,15 @@ export class TournamentsService implements OnModuleDestroy {
       params.gameKey,
       params.gameConfig,
       params.participants.length,
+      params.seed,
     );
+    const actingSide = this.matchEngine.getActingSideNo(initialBoard) ?? 1;
+    const turnParticipant = params.participants[actingSide - 1] ?? params.participants[0] ?? null;
+    const initialTurnMs =
+      params.gameKey === 'draw-and-guess' || params.gameKey === 'co-ca-ngua'
+        ? 15_000
+        : params.turnDurationSeconds * 1000;
+    const turnDeadlineAt = new Date(params.now.getTime() + initialTurnMs);
 
     await tx.gameSession.create({
       data: {
@@ -584,11 +649,14 @@ export class TournamentsService implements OnModuleDestroy {
         scope: 'match',
         matchId: match.id,
         gameVersionId: params.gameVersionId,
+        publicSeed: params.seed,
+        privateContext: { afkCounts: {} } as Prisma.InputJsonObject,
         publicConfig: asRecord(params.gameConfig) as Prisma.InputJsonObject,
         status: 'started',
         authoritativeState: initialBoard as Prisma.InputJsonObject,
         stateVersion: 0,
-        turnStageParticipantId: params.participants[0]?.id ?? null,
+        turnStageParticipantId: turnParticipant?.id ?? null,
+        turnDeadlineAt,
         startedAt: params.now,
         deadlineAt: params.deadlineAt,
       },
@@ -604,11 +672,14 @@ export class TournamentsService implements OnModuleDestroy {
       readonly gameKey: string;
       readonly gameConfig: unknown;
       readonly participants: readonly { readonly id: string }[];
+      readonly seed: string;
+      readonly turnDurationSeconds: number;
       readonly now: Date;
       readonly deadlineAt: Date;
     },
   ): Promise<void> {
     const pairings = this.matchEngine.buildRoundPairings(params.participants);
+    const turnDeadlineAt = new Date(params.now.getTime() + params.turnDurationSeconds * 1000);
 
     for (const pair of pairings) {
       if (pair.isBye || !pair.side2) {
@@ -660,7 +731,13 @@ export class TournamentsService implements OnModuleDestroy {
           ],
         });
 
-        const initialBoard = this.matchEngine.createInitialState(params.gameKey, params.gameConfig);
+        const matchSeed = `${params.seed}:r${params.roundNumber}:m${pair.matchNumber}`;
+        const initialBoard = this.matchEngine.createInitialState(
+          params.gameKey,
+          params.gameConfig,
+          2,
+          matchSeed,
+        );
 
         await tx.gameSession.create({
           data: {
@@ -668,11 +745,14 @@ export class TournamentsService implements OnModuleDestroy {
             scope: 'match',
             matchId: match.id,
             gameVersionId: params.gameVersionId,
+            publicSeed: matchSeed,
+            privateContext: { afkCounts: {} } as Prisma.InputJsonObject,
             publicConfig: asRecord(params.gameConfig) as Prisma.InputJsonObject,
             status: 'started',
             authoritativeState: initialBoard as Prisma.InputJsonObject,
             stateVersion: 0,
             turnStageParticipantId: pair.side1.id,
+            turnDeadlineAt,
             startedAt: params.now,
             deadlineAt: params.deadlineAt,
           },
@@ -697,7 +777,7 @@ export class TournamentsService implements OnModuleDestroy {
         tournament: {
           select: {
             room: {
-              select: { id: true, visibility: true },
+              select: { id: true, visibility: true, passwordHash: true, allowSpectators: true },
             },
           },
         },
@@ -709,25 +789,37 @@ export class TournamentsService implements OnModuleDestroy {
     }
 
     const room = stage.tournament.room;
-    if (room.visibility === 'public' || isPlatformAdmin(viewer)) {
+    if (isPlatformAdmin(viewer)) {
       return;
     }
 
-    if (!viewer) {
-      throw new DomainException('ROOM_NOT_FOUND', 'Không tìm thấy phòng.', HttpStatus.NOT_FOUND);
+    const member = viewer
+      ? await this.prismaService.db.roomMember.findUnique({
+          where: {
+            roomId_playerId: {
+              roomId: room.id,
+              playerId: viewer.player.id,
+            },
+          },
+          select: { status: true },
+        })
+      : null;
+
+    if (member?.status === 'banned') {
+      throw new DomainException(
+        'ROLE_FORBIDDEN',
+        'Bạn đã bị chặn khỏi phòng chơi này.',
+        HttpStatus.FORBIDDEN,
+      );
     }
 
-    const member = await this.prismaService.db.roomMember.findUnique({
-      where: {
-        roomId_playerId: {
-          roomId: room.id,
-          playerId: viewer.player.id,
-        },
-      },
-      select: { status: true },
-    });
+    const canPublicView =
+      room.visibility === 'public' && !room.passwordHash && room.allowSpectators;
+    if (canPublicView) {
+      return;
+    }
 
-    if (member?.status !== 'active') {
+    if (!viewer || member?.status !== 'active') {
       throw new DomainException('ROOM_NOT_FOUND', 'Không tìm thấy phòng.', HttpStatus.NOT_FOUND);
     }
   }
@@ -738,28 +830,43 @@ export class TournamentsService implements OnModuleDestroy {
   ): Promise<MatchView[]> {
     await this.assertCanViewStage(stageId, viewer);
 
-    const matches = await this.prismaService.db.match.findMany({
-      where: { stageId },
-      orderBy: [{ roundNumber: 'asc' }, { matchNumber: 'asc' }],
-      include: {
-        sides: {
-          orderBy: { sideNo: 'asc' },
-          include: {
-            stageParticipant: {
-              include: {
-                tournamentParticipant: {
-                  include: { player: { select: { id: true, displayName: true } } },
+    const [stageMeta, matches] = await Promise.all([
+      this.prismaService.db.tournamentStage.findUnique({
+        where: { id: stageId },
+        select: {
+          gameVersion: { select: { game: { select: { gameKey: true } } } },
+        },
+      }),
+      this.prismaService.db.match.findMany({
+        where: { stageId },
+        orderBy: [{ roundNumber: 'asc' }, { matchNumber: 'asc' }],
+        include: {
+          sides: {
+            orderBy: { sideNo: 'asc' },
+            include: {
+              stageParticipant: {
+                include: {
+                  tournamentParticipant: {
+                    include: {
+                      player: {
+                        select: { id: true, displayName: true, guestTokenHash: true },
+                      },
+                    },
+                  },
                 },
               },
             },
           },
+          sessions: { take: 1 },
         },
-        sessions: { take: 1 },
-      },
-    });
+      }),
+    ]);
 
+    const gameKey = stageMeta?.gameVersion.game.gameKey ?? 'caro';
     const serverNow = new Date().toISOString();
-    return matches.map((m) => this.mapMatchToView(m, serverNow));
+    return matches.map((m) =>
+      this.mapMatchToView(m, serverNow, gameKey, viewer?.player.id ?? null),
+    );
   }
 
   private mapMatchToView(
@@ -777,7 +884,11 @@ export class TournamentsService implements OnModuleDestroy {
         readonly stageParticipantId: string | null;
         readonly stageParticipant: {
           readonly tournamentParticipant: {
-            readonly player: { readonly id: string; readonly displayName: string };
+            readonly player: {
+              readonly id: string;
+              readonly displayName: string;
+              readonly guestTokenHash?: string | null;
+            };
           };
         } | null;
       }[];
@@ -786,21 +897,29 @@ export class TournamentsService implements OnModuleDestroy {
         readonly stateVersion: number;
         readonly authoritativeState: unknown;
         readonly turnStageParticipantId: string | null;
+        readonly turnDeadlineAt?: Date | null;
         readonly deadlineAt: Date | null;
       }[];
     },
     serverNow: string,
+    gameKey = 'caro',
+    viewerPlayerId: string | null = null,
   ): MatchView {
     const session = match.sessions[0] ?? null;
     const sides: MatchSidePublic[] = match.sides.map((s) => ({
       sideNo: s.sideNo,
       playerId: s.stageParticipant?.tournamentParticipant.player.id ?? null,
       displayName: s.stageParticipant?.tournamentParticipant.player.displayName ?? 'Miễn đấu (BYE)',
+      isBot: isBotTokenHash(s.stageParticipant?.tournamentParticipant.player.guestTokenHash),
       isWinner: s.isWinner,
     }));
 
     const activeSideObj = session?.turnStageParticipantId
       ? match.sides.find((s) => s.stageParticipantId === session.turnStageParticipantId)
+      : null;
+
+    const viewerSide = viewerPlayerId
+      ? (sides.find((s) => s.playerId === viewerPlayerId) ?? null)
       : null;
 
     return {
@@ -816,279 +935,675 @@ export class TournamentsService implements OnModuleDestroy {
       stateVersion: session?.stateVersion ?? 0,
       activeSideNo: activeSideObj?.sideNo ?? null,
       activePlayerId: activeSideObj?.stageParticipant?.tournamentParticipant.player.id ?? null,
-      publicState: session?.authoritativeState ? asRecord(session.authoritativeState) : null,
+      publicState: session?.authoritativeState
+        ? this.matchEngine.projectPublicState(gameKey, session.authoritativeState)
+        : null,
+      myPrivateState:
+        viewerSide && session?.authoritativeState
+          ? this.matchEngine.projectPrivateView(
+              gameKey,
+              session.authoritativeState,
+              viewerSide.sideNo,
+            )
+          : null,
+      turnDeadlineAt: session?.turnDeadlineAt ? session.turnDeadlineAt.toISOString() : null,
       deadlineAt: session?.deadlineAt ? session.deadlineAt.toISOString() : null,
       serverNow,
     };
+  }
+
+  private updateSeriesScoresInSettings(
+    rawSettings: unknown,
+    sides: readonly {
+      readonly sideNo: number;
+      readonly stageParticipant: {
+        readonly tournamentParticipant: {
+          readonly player: { readonly id: string; readonly displayName: string };
+        };
+      } | null;
+    }[],
+    winnerSideNo: number | null,
+  ): Record<string, unknown> {
+    const parsed = parseRoomSettings(rawSettings);
+    const byPlayer = new Map<string, RoomSeriesScoreEntry>(
+      parsed.seriesScores.map((e) => [e.playerId, e]),
+    );
+
+    for (const side of sides) {
+      const p = side.stageParticipant?.tournamentParticipant.player;
+      if (!p) continue;
+      const prev = byPlayer.get(p.id);
+      const won = winnerSideNo !== null && side.sideNo === winnerSideNo ? 1 : 0;
+      byPlayer.set(p.id, {
+        playerId: p.id,
+        displayName: p.displayName,
+        wins: (prev?.wins ?? 0) + won,
+        gamesPlayed: (prev?.gamesPlayed ?? 0) + 1,
+      });
+    }
+
+    const updatedScores = Array.from(byPlayer.values()).sort(
+      (a, b) => b.wins - a.wins || a.displayName.localeCompare(b.displayName, 'vi'),
+    );
+
+    return {
+      ...asRecord(rawSettings),
+      isBracket: parsed.isBracket,
+      turnDurationSeconds: parsed.turnDurationSeconds,
+      seriesScores: updatedScores,
+    };
+  }
+
+  private async advanceBracketIfRoundCompleteInTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      readonly stageId: string;
+      readonly roundNumber: number;
+      readonly gameVersionId: string;
+      readonly gameKey: string;
+      readonly gameConfig: unknown;
+      readonly durationSeconds: number;
+      readonly turnDurationSeconds: number;
+    },
+  ): Promise<void> {
+    const roundMatches = await tx.match.findMany({
+      where: { stageId: params.stageId, roundNumber: params.roundNumber },
+      orderBy: { matchNumber: 'asc' },
+      include: { sides: true },
+    });
+
+    const allFinished = roundMatches.every(
+      (rm) => rm.status === 'completed' || rm.status === 'bye',
+    );
+
+    if (!allFinished || roundMatches.length <= 1) {
+      return;
+    }
+
+    const winners: { id: string }[] = [];
+    for (const rm of roundMatches) {
+      const winSide = rm.sides.find((s) => s.sideNo === rm.winnerSideNo);
+      if (winSide?.stageParticipantId) {
+        winners.push({ id: winSide.stageParticipantId });
+      }
+    }
+    if (winners.length >= 2) {
+      const now = new Date();
+      const nextDeadline = new Date(now.getTime() + params.durationSeconds * 1000);
+      await this.createBracketRoundInTx(tx, {
+        stageId: params.stageId,
+        roundNumber: params.roundNumber + 1,
+        gameVersionId: params.gameVersionId,
+        gameKey: params.gameKey,
+        gameConfig: params.gameConfig,
+        participants: winners,
+        seed: `${params.stageId}:r${params.roundNumber + 1}`,
+        turnDurationSeconds: params.turnDurationSeconds,
+        now,
+        deadlineAt: nextDeadline,
+      });
+    }
+  }
+
+  async assertCanDrawInMatch(
+    matchId: string,
+    playerId: string,
+    turnIndex: number,
+  ): Promise<string> {
+    assertUuid(matchId);
+    const match = await this.prismaService.db.match.findUnique({
+      where: { id: matchId },
+      include: {
+        stage: {
+          include: {
+            tournament: { select: { roomId: true } },
+            gameVersion: { include: { game: { select: { gameKey: true } } } },
+          },
+        },
+        sides: {
+          include: {
+            stageParticipant: {
+              include: { tournamentParticipant: { select: { playerId: true } } },
+            },
+          },
+        },
+        sessions: { take: 1 },
+      },
+    });
+    if (
+      !match ||
+      match.status !== 'in_progress' ||
+      match.stage.gameVersion.game.gameKey !== 'draw-and-guess' ||
+      !match.sessions[0]
+    ) {
+      throw new DomainException(
+        'STAGE_INVALID_STATE',
+        'Bàn vẽ hiện không hoạt động.',
+        HttpStatus.CONFLICT,
+      );
+    }
+    const state = match.sessions[0].authoritativeState as DrawAndGuessAuthoritativeState | null;
+    if (!state || state.phase !== 'drawing' || state.turnIndex !== turnIndex) {
+      throw new DomainException(
+        'STAGE_INVALID_STATE',
+        'Hiện chưa tới lượt vẽ hoặc lượt vẽ đã chuyển.',
+        HttpStatus.CONFLICT,
+      );
+    }
+    const drawerSide = match.sides.find((s) => s.sideNo === state.drawerSide);
+    if (drawerSide?.stageParticipant?.tournamentParticipant.playerId !== playerId) {
+      throw new DomainException(
+        'ROLE_FORBIDDEN',
+        'Chỉ người vẽ lượt này mới được vẽ lên bảng.',
+        HttpStatus.FORBIDDEN,
+      );
+    }
+    return match.stage.tournament.roomId;
+  }
+
+  async getDrawCanvasAccess(matchId: string, actor: AuthenticatedActor): Promise<string> {
+    assertUuid(matchId);
+    const match = await this.prismaService.db.match.findUnique({
+      where: { id: matchId },
+      include: { stage: { select: { id: true, tournament: { select: { roomId: true } } } } },
+    });
+    if (!match) {
+      throw new DomainException('NOT_FOUND', 'Không tìm thấy bàn vẽ.', HttpStatus.NOT_FOUND);
+    }
+    await this.assertCanViewStage(match.stage.id, actor);
+    return match.stage.tournament.roomId;
   }
 
   async submitMatchAction(
     matchId: string,
     actor: AuthenticatedActor,
     input: MatchActionRequest,
+    options?: { readonly isAutoTimeout?: boolean; readonly isBotMove?: boolean },
   ): Promise<MatchView> {
     assertUuid(matchId);
 
-    const { roomId, view, completedNow } = await this.prismaService.db.$transaction(async (tx) => {
-      const match = await tx.match.findUnique({
-        where: { id: matchId },
-        include: {
-          stage: {
+    let txResult:
+      | {
+          roomId: string;
+          stageId: string;
+          ownerPlayerId: string;
+          publicView: MatchView;
+          callerView: MatchView;
+          privateDeliveries: {
+            readonly playerId: string;
+            readonly myPrivateState: Record<string, unknown>;
+          }[];
+          completedNow: boolean;
+          shouldAutoFinalizeStage: boolean;
+          shouldClearCanvas: boolean;
+        }
+      | undefined;
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        txResult = await this.prismaService.db.$transaction(async (tx) => {
+          const match = await tx.match.findUnique({
+            where: { id: matchId },
             include: {
-              tournament: {
-                select: {
-                  roomId: true,
-                  room: { select: { name: true } },
+              stage: {
+                include: {
+                  tournament: {
+                    select: {
+                      roomId: true,
+                      room: {
+                        select: { id: true, name: true, ownerPlayerId: true, settings: true },
+                      },
+                    },
+                  },
+                  gameVersion: { include: { game: { select: { gameKey: true, name: true } } } },
                 },
               },
-              gameVersion: { include: { game: { select: { gameKey: true, name: true } } } },
-            },
-          },
-          sides: {
-            orderBy: { sideNo: 'asc' },
-            include: {
-              stageParticipant: {
+              sides: {
+                orderBy: { sideNo: 'asc' },
                 include: {
-                  tournamentParticipant: {
+                  stageParticipant: {
                     include: {
-                      player: { select: { id: true, displayName: true, authUserId: true } },
+                      tournamentParticipant: {
+                        include: {
+                          player: {
+                            select: {
+                              id: true,
+                              displayName: true,
+                              authUserId: true,
+                              guestTokenHash: true,
+                            },
+                          },
+                        },
+                      },
                     },
                   },
                 },
               },
+              sessions: { take: 1 },
             },
-          },
-          sessions: { take: 1 },
-        },
-      });
-
-      if (!match || !match.sessions[0]) {
-        throw new DomainException('NOT_FOUND', 'Không tìm thấy bàn đấu.', HttpStatus.NOT_FOUND);
-      }
-
-      const session = match.sessions[0];
-      const existingEvent = await tx.gameActionEvent.findUnique({
-        where: {
-          sessionId_idempotencyKey: {
-            sessionId: session.id,
-            idempotencyKey: input.idempotencyKey,
-          },
-        },
-      });
-
-      if (existingEvent) {
-        return {
-          roomId: match.stage.tournament.roomId,
-          view: this.mapMatchToView(match, new Date().toISOString()),
-          completedNow: false,
-        };
-      }
-
-      if (match.status !== 'in_progress') {
-        throw new DomainException(
-          'STAGE_INVALID_STATE',
-          'Ván đấu này đã kết thúc.',
-          HttpStatus.CONFLICT,
-        );
-      }
-
-      const actorSide = match.sides.find(
-        (s) => s.stageParticipant?.tournamentParticipant.player.id === actor.player.id,
-      );
-
-      if (!actorSide || !actorSide.stageParticipantId) {
-        throw new DomainException(
-          'ROLE_FORBIDDEN',
-          'Bạn không thuộc cặp đấu này.',
-          HttpStatus.FORBIDDEN,
-        );
-      }
-
-      const transition = this.matchEngine.validateAndApplyAction({
-        gameKey: match.stage.gameVersion.game.gameKey,
-        currentState: session.authoritativeState,
-        currentStateVersion: session.stateVersion,
-        expectedStateVersion: input.expectedStateVersion,
-        actorSideNo: actorSide.sideNo,
-        action: input.action,
-      });
-
-      await tx.gameActionEvent.create({
-        data: {
-          sessionId: session.id,
-          sequenceNumber: transition.nextStateVersion,
-          actorStageParticipantId: actorSide.stageParticipantId,
-          idempotencyKey: input.idempotencyKey,
-          expectedStateVersion: input.expectedStateVersion,
-          resultingStateVersion: transition.nextStateVersion,
-          actionType: String(input.action['type'] ?? 'move'),
-          actionPayload: input.action as Prisma.InputJsonObject,
-        },
-      });
-
-      const nextSide =
-        transition.nextActiveSideNo !== null
-          ? match.sides.find((s) => s.sideNo === transition.nextActiveSideNo)
-          : null;
-      const nextTurnParticipantId = transition.finished
-        ? null
-        : (nextSide?.stageParticipantId ?? null);
-
-      await tx.gameSession.update({
-        where: { id: session.id },
-        data: {
-          authoritativeState: transition.nextState as Prisma.InputJsonObject,
-          stateVersion: transition.nextStateVersion,
-          turnStageParticipantId: nextTurnParticipantId,
-          status: transition.finished ? 'validated' : 'started',
-          submittedAt: transition.finished ? new Date() : null,
-        },
-      });
-
-      let finalStatus: MatchView['status'] = match.status;
-      let finalOutcome: MatchView['outcome'] = match.outcome;
-      let finalWinnerSideNo: number | null = match.winnerSideNo;
-
-      if (transition.finished) {
-        let resolvedWinnerSideNo: number | null = transition.winnerSideNo;
-        let resolvedOutcome = transition.outcome ?? 'draw';
-
-        // In single-elimination bracket, resolve exact full-board draw deterministically by seed/side 1
-        if (resolvedOutcome === 'draw' || resolvedWinnerSideNo === null) {
-          resolvedWinnerSideNo = 1;
-          resolvedOutcome = 'side_win';
-        }
-
-        finalStatus = 'completed';
-        finalOutcome = resolvedOutcome;
-        finalWinnerSideNo = resolvedWinnerSideNo;
-
-        await tx.match.update({
-          where: { id: match.id },
-          data: {
-            status: 'completed',
-            outcome: resolvedOutcome,
-            winnerSideNo: resolvedWinnerSideNo,
-            completedAt: new Date(),
-          },
-        });
-
-        await tx.matchSide.updateMany({
-          where: { matchId: match.id, sideNo: resolvedWinnerSideNo },
-          data: { isWinner: true },
-        });
-
-        // Purge action event rows of the completed match immediately to keep DB compact
-        await tx.gameActionEvent.deleteMany({
-          where: { sessionId: session.id },
-        });
-
-        // Record match history ONLY for logged-in accounts (strictly capped at 10 newest per player)
-        for (const side of match.sides) {
-          const p = side.stageParticipant?.tournamentParticipant.player;
-          if (!p || !p.authUserId) {
-            continue;
-          }
-          const isWinner = side.sideNo === resolvedWinnerSideNo;
-          const others = match.sides
-            .filter((o) => o.sideNo !== side.sideNo)
-            .map((o) => o.stageParticipant?.tournamentParticipant.player.displayName)
-            .filter((n): n is string => Boolean(n));
-          const opponentSummary =
-            others.length === 1
-              ? `Đấu với ${others[0]}`
-              : others.length > 1
-                ? `Cùng bàn: ${others.join(', ')}`
-                : null;
-
-          await this.recordAccountPlayHistoryInTx(tx, {
-            playerId: p.id,
-            authUserId: p.authUserId,
-            gameKey: match.stage.gameVersion.game.gameKey,
-            gameName: match.stage.gameVersion.game.name,
-            playMode: 'head_to_head',
-            roomName: match.stage.tournament.room.name,
-            outcomeLabel: isWinner ? 'Thắng ván đấu 🏆' : 'Hoàn thành ván đấu',
-            isWin: isWinner,
-            scoreValue: isWinner ? 1 : 0,
-            opponentSummary,
           });
-        }
 
-        // Check if entire bracket round finished -> spawn next round automatically if >= 2 winners!
-        const roundMatches = await tx.match.findMany({
-          where: { stageId: match.stageId, roundNumber: match.roundNumber },
-          orderBy: { matchNumber: 'asc' },
-          include: { sides: true },
-        });
+          if (!match || !match.sessions[0]) {
+            throw new DomainException('NOT_FOUND', 'Không tìm thấy bàn đấu.', HttpStatus.NOT_FOUND);
+          }
 
-        const allFinished = roundMatches.every(
-          (rm) => rm.status === 'completed' || rm.status === 'bye',
-        );
+          const gameKey = match.stage.gameVersion.game.gameKey;
+          const roomSettings = parseRoomSettings(match.stage.tournament.room.settings);
+          const session = match.sessions[0];
+          const existingEvent = await tx.gameActionEvent.findUnique({
+            where: {
+              sessionId_idempotencyKey: {
+                sessionId: session.id,
+                idempotencyKey: input.idempotencyKey,
+              },
+            },
+          });
 
-        if (allFinished && roundMatches.length > 1) {
-          const winners: { id: string }[] = [];
-          for (const rm of roundMatches) {
-            const winSide = rm.sides.find((s) => s.sideNo === rm.winnerSideNo);
-            if (winSide?.stageParticipantId) {
-              winners.push({ id: winSide.stageParticipantId });
+          if (existingEvent) {
+            const nowIso = new Date().toISOString();
+            return {
+              roomId: match.stage.tournament.roomId,
+              stageId: match.stageId,
+              ownerPlayerId: match.stage.tournament.room.ownerPlayerId,
+              publicView: this.mapMatchToView(match, nowIso, gameKey, null),
+              callerView: this.mapMatchToView(match, nowIso, gameKey, actor.player.id),
+              privateDeliveries: [] as {
+                readonly playerId: string;
+                readonly myPrivateState: Record<string, unknown>;
+              }[],
+              completedNow: false,
+              shouldAutoFinalizeStage: false,
+              shouldClearCanvas: false,
+            };
+          }
+
+          if (match.status !== 'in_progress') {
+            throw new DomainException(
+              'STAGE_INVALID_STATE',
+              'Ván đấu này đã kết thúc.',
+              HttpStatus.CONFLICT,
+            );
+          }
+
+          if (
+            !options?.isAutoTimeout &&
+            session.startedAt &&
+            Date.now() < session.startedAt.getTime()
+          ) {
+            throw new DomainException(
+              'STAGE_INVALID_STATE',
+              'Ván đấu đang đếm ngược 3-2-1, vui lòng chờ giây lát!',
+              HttpStatus.CONFLICT,
+            );
+          }
+
+          const actorSide = match.sides.find(
+            (s) => s.stageParticipant?.tournamentParticipant.player.id === actor.player.id,
+          );
+
+          if (!actorSide || !actorSide.stageParticipantId) {
+            throw new DomainException(
+              'ROLE_FORBIDDEN',
+              'Bạn không thuộc cặp đấu này.',
+              HttpStatus.FORBIDDEN,
+            );
+          }
+
+          const prevAuthState = session.authoritativeState as {
+            phase?: string;
+            turnIndex?: number;
+            drawDurationSeconds?: number;
+          } | null;
+
+          const transition = this.matchEngine.validateAndApplyAction({
+            gameKey,
+            currentState: session.authoritativeState,
+            currentStateVersion: session.stateVersion,
+            expectedStateVersion: input.expectedStateVersion,
+            actorSideNo: actorSide.sideNo,
+            action: input.action,
+            allowServerOnlyActions: options?.isAutoTimeout === true,
+            nowMs: Date.now(),
+          });
+
+          await tx.gameActionEvent.create({
+            data: {
+              sessionId: session.id,
+              sequenceNumber: transition.nextStateVersion,
+              actorStageParticipantId: actorSide.stageParticipantId,
+              idempotencyKey: input.idempotencyKey,
+              expectedStateVersion: input.expectedStateVersion,
+              resultingStateVersion: transition.nextStateVersion,
+              actionType: String(input.action['type'] ?? 'move'),
+              actionPayload: input.action as Prisma.InputJsonObject,
+            },
+          });
+
+          const nextSide =
+            transition.nextActiveSideNo !== null
+              ? match.sides.find((s) => s.sideNo === transition.nextActiveSideNo)
+              : null;
+          const nextTurnParticipantId = transition.finished
+            ? null
+            : (nextSide?.stageParticipantId ?? null);
+
+          const prevCtx = asRecord(session.privateContext);
+          const prevAfk = asRecord(prevCtx['afkCounts']);
+          const nextAfk = { ...prevAfk };
+          if (!options?.isAutoTimeout && !options?.isBotMove) {
+            nextAfk[String(actorSide.sideNo)] = 0;
+          }
+
+          const nextPhase = transition.nextState['phase'];
+          const nextTurnIndex =
+            typeof transition.nextState['turnIndex'] === 'number'
+              ? transition.nextState['turnIndex']
+              : null;
+          const isPendingNope = nextPhase === 'pending_nope';
+          const isPassNope = input.action['type'] === 'pass_nope' && isPendingNope;
+
+          let nextTurnDeadlineAt: Date | null = null;
+          if (!transition.finished) {
+            if (gameKey === 'draw-and-guess') {
+              if (nextPhase === 'choosing_word') {
+                nextTurnDeadlineAt = new Date(Date.now() + 15_000);
+              } else if (nextPhase === 'drawing') {
+                if (prevAuthState?.phase === 'drawing' && session.turnDeadlineAt) {
+                  nextTurnDeadlineAt = session.turnDeadlineAt;
+                } else {
+                  const drawSec =
+                    typeof transition.nextState['drawDurationSeconds'] === 'number'
+                      ? transition.nextState['drawDurationSeconds']
+                      : 75;
+                  nextTurnDeadlineAt = new Date(Date.now() + drawSec * 1000);
+                }
+              } else {
+                nextTurnDeadlineAt = new Date(Date.now() + 4_500);
+              }
+            } else if (gameKey === 'co-ca-ngua' && nextPhase === 'choose_color') {
+              nextTurnDeadlineAt = new Date(Date.now() + 15_000);
+            } else if (isPassNope && session.turnDeadlineAt) {
+              nextTurnDeadlineAt = session.turnDeadlineAt;
+            } else {
+              nextTurnDeadlineAt = new Date(
+                Date.now() + (isPendingNope ? 3_200 : roomSettings.turnDurationSeconds * 1000),
+              );
             }
           }
-          if (winners.length >= 2) {
-            const now = new Date();
-            const nextDeadline = new Date(now.getTime() + match.stage.durationSeconds * 1000);
-            await this.createBracketRoundInTx(tx, {
-              stageId: match.stageId,
-              roundNumber: match.roundNumber + 1,
-              gameVersionId: match.stage.gameVersionId,
-              gameKey: match.stage.gameVersion.game.gameKey,
-              gameConfig: match.stage.gameConfig,
-              participants: winners,
-              now,
-              deadlineAt: nextDeadline,
-            });
+
+          const shouldClearCanvas =
+            gameKey === 'draw-and-guess' &&
+            (transition.finished ||
+              (nextTurnIndex !== null && nextTurnIndex !== prevAuthState?.turnIndex));
+
+          const sessUpdate = await tx.gameSession.updateMany({
+            where: { id: session.id, stateVersion: session.stateVersion },
+            data: {
+              authoritativeState: transition.nextState as Prisma.InputJsonObject,
+              privateContext: { ...prevCtx, afkCounts: nextAfk } as Prisma.InputJsonObject,
+              stateVersion: transition.nextStateVersion,
+              turnStageParticipantId: nextTurnParticipantId,
+              turnDeadlineAt: nextTurnDeadlineAt,
+              status: transition.finished ? 'validated' : 'started',
+              submittedAt: transition.finished ? new Date() : null,
+            },
+          });
+          if (sessUpdate.count === 0) {
+            throw new DomainException(
+              'MATCH_STATE_VERSION_CONFLICT',
+              'Bàn chơi vừa có nước đi mới, đang đồng bộ lại trạng thái.',
+              HttpStatus.CONFLICT,
+            );
           }
+
+          let finalStatus: MatchView['status'] = match.status;
+          let finalOutcome: MatchView['outcome'] = match.outcome;
+          let finalWinnerSideNo: number | null = match.winnerSideNo;
+          let shouldAutoFinalizeStage = false;
+
+          if (transition.finished) {
+            let resolvedWinnerSideNo: number | null = transition.winnerSideNo;
+            let resolvedOutcome = transition.outcome ?? 'draw';
+
+            // Non-bracket matches preserve true draws! Brackets require a tiebreak winner to advance.
+            if (
+              roomSettings.isBracket &&
+              (resolvedOutcome === 'draw' || resolvedWinnerSideNo === null)
+            ) {
+              resolvedWinnerSideNo = 1;
+              resolvedOutcome = 'side_win';
+            }
+
+            finalStatus = 'completed';
+            finalOutcome = resolvedOutcome;
+            finalWinnerSideNo = resolvedWinnerSideNo;
+
+            await tx.match.update({
+              where: { id: match.id },
+              data: {
+                status: 'completed',
+                outcome: resolvedOutcome,
+                winnerSideNo: resolvedWinnerSideNo,
+                completedAt: new Date(),
+              },
+            });
+
+            if (resolvedWinnerSideNo !== null) {
+              await tx.matchSide.updateMany({
+                where: { matchId: match.id, sideNo: resolvedWinnerSideNo },
+                data: { isWinner: true },
+              });
+            }
+
+            await tx.gameActionEvent.deleteMany({
+              where: { sessionId: session.id },
+            });
+
+            // Update cumulative room seriesScores (wins stay +0 on draws, gamesPlayed +1)
+            const updatedSettings = this.updateSeriesScoresInSettings(
+              match.stage.tournament.room.settings,
+              match.sides,
+              resolvedWinnerSideNo,
+            );
+            await tx.room.update({
+              where: { id: match.stage.tournament.roomId },
+              data: { settings: updatedSettings as Prisma.InputJsonObject },
+            });
+
+            for (const side of match.sides) {
+              const p = side.stageParticipant?.tournamentParticipant.player;
+              if (!p || !p.authUserId) {
+                continue;
+              }
+              const isDraw = resolvedOutcome === 'draw' || resolvedWinnerSideNo === null;
+              const isWinner = !isDraw && side.sideNo === resolvedWinnerSideNo;
+              const others = match.sides
+                .filter((o) => o.sideNo !== side.sideNo)
+                .map((o) => o.stageParticipant?.tournamentParticipant.player.displayName)
+                .filter((n): n is string => Boolean(n));
+              const opponentSummary =
+                others.length === 1
+                  ? `Đấu với ${others[0]}`
+                  : others.length > 1
+                    ? `Cùng bàn: ${others.join(', ')}`
+                    : null;
+
+              await this.recordAccountPlayHistoryInTx(tx, {
+                playerId: p.id,
+                authUserId: p.authUserId,
+                gameKey,
+                gameName: match.stage.gameVersion.game.name,
+                playMode: 'head_to_head',
+                roomName: match.stage.tournament.room.name,
+                outcomeLabel: isDraw
+                  ? 'Hòa bàn cờ'
+                  : isWinner
+                    ? 'Thắng ván đấu 🏆'
+                    : 'Hoàn thành ván đấu',
+                isWin: isWinner,
+                scoreValue: isWinner ? 1 : 0,
+                opponentSummary,
+              });
+            }
+
+            await this.advanceBracketIfRoundCompleteInTx(tx, {
+              stageId: match.stageId,
+              roundNumber: match.roundNumber,
+              gameVersionId: match.stage.gameVersionId,
+              gameKey,
+              gameConfig: match.stage.gameConfig,
+              durationSeconds: match.stage.durationSeconds,
+              turnDurationSeconds: roomSettings.turnDurationSeconds,
+            });
+
+            const remainingInProgress = await tx.match.count({
+              where: { stageId: match.stageId, status: 'in_progress' },
+            });
+            shouldAutoFinalizeStage = remainingInProgress === 0;
+          }
+
+          const inMemoryUpdated = {
+            ...match,
+            status: finalStatus,
+            outcome: finalOutcome,
+            winnerSideNo: finalWinnerSideNo,
+            sides: match.sides.map((s) => ({
+              ...s,
+              isWinner: finalWinnerSideNo !== null ? s.sideNo === finalWinnerSideNo : s.isWinner,
+            })),
+            sessions: [
+              {
+                ...session,
+                stateVersion: transition.nextStateVersion,
+                authoritativeState: transition.nextState,
+                turnStageParticipantId: nextTurnParticipantId,
+                turnDeadlineAt: nextTurnDeadlineAt,
+              },
+            ],
+          };
+
+          const nowIso = new Date().toISOString();
+          const deliveries: {
+            readonly playerId: string;
+            readonly myPrivateState: Record<string, unknown>;
+          }[] = [];
+
+          for (const s of match.sides) {
+            const p = s.stageParticipant?.tournamentParticipant.player;
+            if (!p || isBotTokenHash(p.guestTokenHash)) continue;
+            const priv = this.matchEngine.projectPrivateView(
+              gameKey,
+              transition.nextState,
+              s.sideNo,
+            );
+            if (priv !== null) {
+              deliveries.push({ playerId: p.id, myPrivateState: priv });
+            }
+          }
+
+          return {
+            roomId: match.stage.tournament.roomId,
+            stageId: match.stageId,
+            ownerPlayerId: match.stage.tournament.room.ownerPlayerId,
+            publicView: this.mapMatchToView(inMemoryUpdated, nowIso, gameKey, null),
+            callerView: this.mapMatchToView(inMemoryUpdated, nowIso, gameKey, actor.player.id),
+            privateDeliveries: deliveries,
+            completedNow: transition.finished,
+            shouldAutoFinalizeStage,
+            shouldClearCanvas,
+          };
+        });
+        break;
+      } catch (err) {
+        const isUniqueConflict =
+          typeof err === 'object' &&
+          err !== null &&
+          'code' in err &&
+          (err as { code?: unknown }).code === 'P2002';
+        const isVersionConflict =
+          err instanceof DomainException && err.code === 'MATCH_STATE_VERSION_CONFLICT';
+        if (
+          input.action['type'] === 'submit_guess' &&
+          attempt < 2 &&
+          (isUniqueConflict || isVersionConflict)
+        ) {
+          continue;
         }
+        if (isUniqueConflict) {
+          throw new DomainException(
+            'MATCH_STATE_VERSION_CONFLICT',
+            'Bàn chơi vừa có nước đi mới, đang đồng bộ lại trạng thái.',
+            HttpStatus.CONFLICT,
+          );
+        }
+        throw err;
       }
-
-      // Build MatchView directly in memory without a redundant 4-table JOIN round-trip
-      const inMemoryUpdated = {
-        ...match,
-        status: finalStatus,
-        outcome: finalOutcome,
-        winnerSideNo: finalWinnerSideNo,
-        sides: match.sides.map((s) => ({
-          ...s,
-          isWinner: finalWinnerSideNo !== null ? s.sideNo === finalWinnerSideNo : s.isWinner,
-        })),
-        sessions: [
-          {
-            ...session,
-            stateVersion: transition.nextStateVersion,
-            authoritativeState: transition.nextState,
-            turnStageParticipantId: nextTurnParticipantId,
-          },
-        ],
-      };
-
-      return {
-        roomId: match.stage.tournament.roomId,
-        view: this.mapMatchToView(inMemoryUpdated, new Date().toISOString()),
-        completedNow: transition.finished,
-      };
-    });
-
-    this.realtimeBus.emitToRoom(roomId, 'match:state', view);
-    if (completedNow) {
-      this.realtimeBus.emitToRoom(roomId, 'match:completed', {
-        matchId: view.matchId,
-        stageId: view.stageId,
-        outcome: view.outcome,
-        winnerSideNo: view.winnerSideNo,
-      });
     }
 
-    return view;
+    if (!txResult) {
+      throw new DomainException(
+        'MATCH_STATE_VERSION_CONFLICT',
+        'Bàn chơi vừa có nước đi mới, đang đồng bộ lại trạng thái.',
+        HttpStatus.CONFLICT,
+      );
+    }
+
+    const {
+      roomId,
+      stageId: finishedStageId,
+      ownerPlayerId,
+      publicView,
+      callerView,
+      privateDeliveries,
+      completedNow,
+      shouldAutoFinalizeStage,
+      shouldClearCanvas,
+    } = txResult;
+
+    if (shouldClearCanvas) {
+      this.realtimeBus.clearDrawCanvas(matchId);
+      this.realtimeBus.emitToRoom(roomId, 'match:draw:cleared', { matchId });
+    }
+
+    this.realtimeBus.emitToRoom(roomId, 'match:state', publicView);
+    for (const d of privateDeliveries) {
+      this.realtimeBus.emitToPlayer(d.playerId, 'match:private-state', {
+        matchId: publicView.matchId,
+        stateVersion: publicView.stateVersion,
+        myPrivateState: d.myPrivateState,
+      });
+    }
+    if (completedNow) {
+      this.realtimeBus.emitToRoom(roomId, 'match:completed', {
+        matchId: publicView.matchId,
+        stageId: publicView.stageId,
+        outcome: publicView.outcome,
+        winnerSideNo: publicView.winnerSideNo,
+      });
+      if (shouldAutoFinalizeStage) {
+        const systemActor: AuthenticatedActor = {
+          authUserId: null,
+          platformRoles: ['admin'],
+          player: {
+            id: ownerPlayerId,
+            displayName: 'System',
+            avatarUrl: null,
+            isGuest: true,
+            isBot: false,
+            platformRoles: ['admin'],
+          },
+        };
+        try {
+          await this.finalizeStage(finishedStageId, systemActor, randomUUID());
+        } catch {
+          // Concurrent finalize
+        }
+      } else {
+        this.realtimeBus.emitToRoom(roomId, 'tournament:updated', { roomId });
+      }
+    }
+
+    return callerView;
   }
 
   async getPlayerStageSession(
@@ -1219,6 +1734,25 @@ export class TournamentsService implements OnModuleDestroy {
     readonly session: PlayerStageSessionView;
     readonly activeAttempt: PlayerAttemptView;
   }> {
+    const stageMeta = await this.prismaService.db.tournamentStage.findUnique({
+      where: { id: stageId },
+      select: { status: true, startedAt: true },
+    });
+    if (!stageMeta || stageMeta.status !== 'running') {
+      throw new DomainException(
+        'STAGE_INVALID_STATE',
+        'Vòng đấu hiện chưa mở hoặc đã kết thúc.',
+        HttpStatus.CONFLICT,
+      );
+    }
+    if (stageMeta.startedAt && Date.now() < stageMeta.startedAt.getTime()) {
+      throw new DomainException(
+        'STAGE_INVALID_STATE',
+        'Vòng đấu đang đếm ngược 3-2-1, vui lòng chờ giây lát!',
+        HttpStatus.CONFLICT,
+      );
+    }
+
     const sessionView = await this.getPlayerStageSession(stageId, actor);
 
     const existingByKey = await this.prismaService.db.gameAttempt.findUnique({
@@ -1338,7 +1872,17 @@ export class TournamentsService implements OnModuleDestroy {
     }
 
     const now = new Date();
-    const startedAt = attempt.startedAt ?? attempt.createdAt;
+    if (stage.startedAt && now.getTime() < stage.startedAt.getTime()) {
+      throw new DomainException(
+        'STAGE_INVALID_STATE',
+        'Vòng đấu đang đếm ngược 3-2-1, chưa thể gửi kết quả.',
+        HttpStatus.CONFLICT,
+      );
+    }
+    const startedAt =
+      stage.playMode === 'elimination'
+        ? (stage.startedAt ?? attempt.startedAt ?? attempt.createdAt)
+        : (attempt.startedAt ?? attempt.createdAt);
     const gameKey = stage.gameVersion.game.gameKey;
     const seedStr =
       typeof attempt.session.publicSeed === 'string'
@@ -1356,8 +1900,8 @@ export class TournamentsService implements OnModuleDestroy {
         deadlineAt: attempt.session.deadlineAt,
       });
 
-      const updated = await this.prismaService.db.gameAttempt.update({
-        where: { id: attempt.id },
+      const updRes = await this.prismaService.db.gameAttempt.updateMany({
+        where: { id: attempt.id, status: 'started' },
         data: {
           status: 'validated',
           validatedResult: { completed: true } as Prisma.InputJsonObject,
@@ -1371,15 +1915,23 @@ export class TournamentsService implements OnModuleDestroy {
           validatedAt: now,
         },
       });
+      if (updRes.count === 0) {
+        throw new DomainException(
+          'ATTEMPT_ALREADY_SUBMITTED',
+          'Lượt chơi này đã được ghi nhận kết quả trước đó.',
+          HttpStatus.CONFLICT,
+        );
+      }
 
       this.scheduleDebouncedLeaderboardBroadcast(stage.id, stage.tournament.roomId);
+      await this.tryAutoFinalizeIfAllParticipantsDone(stage.id);
 
       return {
-        attemptId: updated.id,
-        attemptNumber: updated.attemptNumber,
-        status: updated.status,
+        attemptId: attempt.id,
+        attemptNumber: attempt.attemptNumber,
+        status: 'validated',
         score: null,
-        elapsedMs: updated.elapsedMs,
+        elapsedMs: verified.elapsedMs,
         movesCount: verified.movesCount,
         validationMessage: null,
       };
@@ -1392,18 +1944,22 @@ export class TournamentsService implements OnModuleDestroy {
       startedAt,
       serverReceivedAt: now,
       deadlineAt: attempt.session.deadlineAt,
+      seed: seedStr,
+      gameConfig: attempt.session.publicConfig,
     });
 
-    const updated = await this.prismaService.db.gameAttempt.update({
-      where: { id: attempt.id },
+    const updRes = await this.prismaService.db.gameAttempt.updateMany({
+      where: { id: attempt.id, status: 'started' },
       data: {
         status: 'validated',
         validatedResult: {
           score: verifiedScore.verifiedScore,
           flaps: verifiedScore.flaps,
+          movesCount: verifiedScore.movesCount,
         } as Prisma.InputJsonObject,
         normalizedMetrics: {
           flaps: verifiedScore.flaps,
+          movesCount: verifiedScore.movesCount,
           durationMs: verifiedScore.durationMs,
           submitIdempotencyKey: idempotencyKey,
         } as Prisma.InputJsonObject,
@@ -1414,16 +1970,24 @@ export class TournamentsService implements OnModuleDestroy {
         validatedAt: now,
       },
     });
+    if (updRes.count === 0) {
+      throw new DomainException(
+        'ATTEMPT_ALREADY_SUBMITTED',
+        'Lượt chơi này đã được ghi nhận kết quả trước đó.',
+        HttpStatus.CONFLICT,
+      );
+    }
 
     this.scheduleDebouncedLeaderboardBroadcast(stage.id, stage.tournament.roomId);
+    await this.tryAutoFinalizeIfAllParticipantsDone(stage.id);
 
     return {
-      attemptId: updated.id,
-      attemptNumber: updated.attemptNumber,
-      status: updated.status,
+      attemptId: attempt.id,
+      attemptNumber: attempt.attemptNumber,
+      status: 'validated',
       score: verifiedScore.verifiedScore,
       elapsedMs: verifiedScore.durationMs,
-      movesCount: null,
+      movesCount: verifiedScore.movesCount,
       validationMessage: null,
     };
   }
@@ -1458,7 +2022,11 @@ export class TournamentsService implements OnModuleDestroy {
             stageParticipant: {
               include: {
                 tournamentParticipant: {
-                  include: { player: { select: { id: true, displayName: true } } },
+                  include: {
+                    player: {
+                      select: { id: true, displayName: true },
+                    },
+                  },
                 },
               },
             },
@@ -1663,12 +2231,7 @@ export class TournamentsService implements OnModuleDestroy {
       return a.stageParticipantId.localeCompare(b.stageParticipantId);
     });
 
-    const quota =
-      advancementRule.type === 'top_n'
-        ? advancementRule.value
-        : advancementRule.type === 'top_percent'
-          ? Math.max(1, Math.ceil((stats.length * advancementRule.value) / 100))
-          : 1;
+    const quota = computeAdvancementQuota(stats.length, advancementRule);
 
     return stats.map((s, idx) => ({
       rank: idx + 1,
@@ -1905,7 +2468,22 @@ export class TournamentsService implements OnModuleDestroy {
     });
 
     const brief = this.toStageBrief(completedStage);
-    const finalBoard = await this.getStageLeaderboard(stage.id);
+    const finalBoard: StageLeaderboardView = {
+      stageId: stage.id,
+      stageStatus: completedStage.status,
+      isFinal: true,
+      rows: ranked.map((r) => ({
+        rank: r.rank,
+        playerId: r.playerId,
+        displayName: r.displayName,
+        score: r.score,
+        elapsedMs: r.elapsedMs,
+        movesCount: r.movesCount,
+        qualified: r.qualified,
+        resultStatus: r.resultStatus,
+      })),
+      updatedAt: new Date().toISOString(),
+    };
     this.realtimeBus.emitToRoom(roomId, 'leaderboard:snapshot', finalBoard);
     this.realtimeBus.emitToRoom(roomId, 'stage:completed', {
       stageId: stage.id,
@@ -1916,12 +2494,702 @@ export class TournamentsService implements OnModuleDestroy {
     return brief;
   }
 
+  private async tryAutoFinalizeIfAllParticipantsDone(stageId: string): Promise<void> {
+    const stage = await this.prismaService.db.tournamentStage.findUnique({
+      where: { id: stageId },
+      include: {
+        tournament: { select: { room: { select: { ownerPlayerId: true } } } },
+      },
+    });
+
+    if (!stage || stage.status !== 'running' || stage.playMode === 'head_to_head') {
+      return;
+    }
+
+    const participants = await this.prismaService.db.stageParticipant.findMany({
+      where: { stageId: stage.id, status: 'active' },
+      include: {
+        ownedSessions: {
+          include: {
+            attempts: { orderBy: { attemptNumber: 'asc' } },
+          },
+        },
+      },
+    });
+    if (participants.length === 0) return;
+
+    const allDone =
+      stage.playMode === 'elimination'
+        ? participants.every((sp) =>
+            (sp.ownedSessions[0]?.attempts ?? []).some((a) => a.status === 'validated'),
+          )
+        : participants.every((sp) => {
+            const atts = sp.ownedSessions[0]?.attempts ?? [];
+            return atts.length >= stage.maxAttempts && atts.every((a) => a.status !== 'started');
+          });
+
+    if (!allDone) return;
+
+    const systemActor: AuthenticatedActor = {
+      authUserId: null,
+      platformRoles: ['admin'],
+      player: {
+        id: stage.tournament.room.ownerPlayerId,
+        displayName: 'System',
+        avatarUrl: null,
+        isGuest: true,
+        isBot: false,
+        platformRoles: ['admin'],
+      },
+    };
+    try {
+      await this.finalizeStage(stage.id, systemActor, randomUUID());
+    } catch {
+      // Already finalized concurrently
+    }
+  }
+
+  async autoFinalizeDueStages(): Promise<number> {
+    const cutoff = new Date(Date.now() - 2_500);
+    const expiredStages = await this.prismaService.db.tournamentStage.findMany({
+      where: {
+        status: 'running',
+        playMode: { not: 'head_to_head' },
+        deadlineAt: { lte: cutoff },
+      },
+      include: {
+        tournament: {
+          select: {
+            room: { select: { ownerPlayerId: true } },
+          },
+        },
+      },
+      take: 25,
+    });
+
+    let finalized = 0;
+    for (const st of expiredStages) {
+      const systemActor: AuthenticatedActor = {
+        authUserId: null,
+        platformRoles: ['admin'],
+        player: {
+          id: st.tournament.room.ownerPlayerId,
+          displayName: 'System',
+          avatarUrl: null,
+          isGuest: true,
+          isBot: false,
+          platformRoles: ['admin'],
+        },
+      };
+      try {
+        await this.finalizeStage(st.id, systemActor, randomUUID());
+        finalized += 1;
+      } catch {
+        // Stage already finalized concurrently
+      }
+    }
+    return finalized;
+  }
+
+  async hasActiveScheduledWork(): Promise<boolean> {
+    const [activeMatchCount, runningStageCount] = await Promise.all([
+      this.prismaService.db.gameSession.count({
+        where: { scope: 'match', status: 'started' },
+      }),
+      this.prismaService.db.tournamentStage.count({
+        where: { status: 'running', playMode: { not: 'head_to_head' } },
+      }),
+    ]);
+    return activeMatchCount > 0 || runningStageCount > 0;
+  }
+
+  async processPendingBotTurns(): Promise<number> {
+    const activeSessions = await this.prismaService.db.gameSession.findMany({
+      where: { scope: 'match', status: 'started' },
+      include: {
+        match: {
+          include: {
+            stage: {
+              include: {
+                gameVersion: { include: { game: { select: { gameKey: true } } } },
+              },
+            },
+            sides: {
+              orderBy: { sideNo: 'asc' },
+              include: {
+                stageParticipant: {
+                  include: {
+                    tournamentParticipant: {
+                      include: {
+                        player: {
+                          select: {
+                            id: true,
+                            displayName: true,
+                            avatarUrl: true,
+                            guestTokenHash: true,
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      take: 40,
+    });
+
+    const nowMs = Date.now();
+    let executed = 0;
+    for (const sess of activeSessions) {
+      if (!sess.match || sess.match.status !== 'in_progress') continue;
+      // Do not execute bot moves while players are still in the 3-2-1 countdown window!
+      if (sess.startedAt && sess.startedAt.getTime() > nowMs) continue;
+      const gameKey = sess.match.stage.gameVersion.game.gameKey;
+
+      // During Mèo Nổ pending_nope, non-active bot seats must react (play_nope or pass_nope) immediately
+      const authState = sess.authoritativeState as { phase?: string } | null;
+      let targetSideNo: number | null = null;
+      let botAction: Record<string, unknown> | null = null;
+
+      if (gameKey === 'exploding-kittens' && authState?.phase === 'pending_nope') {
+        for (const side of sess.match.sides) {
+          const sidePlayer = side.stageParticipant?.tournamentParticipant.player;
+          if (!sidePlayer || !isBotTokenHash(sidePlayer.guestTokenHash)) continue;
+          const candidateAction = this.matchEngine.computeBotAction(
+            gameKey,
+            sess.authoritativeState,
+            side.sideNo,
+          );
+          if (candidateAction) {
+            targetSideNo = side.sideNo;
+            botAction = candidateAction;
+            break;
+          }
+        }
+        if (targetSideNo === null || !botAction) continue;
+      } else if (gameKey === 'draw-and-guess' && authState?.phase === 'drawing') {
+        const dgState = sess.authoritativeState as unknown as DrawAndGuessAuthoritativeState;
+        const totalMs = Math.max(1_000, dgState.drawDurationSeconds * 1000);
+        const elapsedRatio = Math.max(0, (nowMs - (dgState.drawStartedAtMs ?? nowMs)) / totalMs);
+        const desiredHints = computeTargetHintCount(elapsedRatio, dgState.maxHints);
+        if (desiredHints > dgState.revealedIndices.length) {
+          const drawerSide = sess.match.sides.find((s) => s.sideNo === dgState.drawerSide);
+          const drawerPlayer = drawerSide?.stageParticipant?.tournamentParticipant.player;
+          if (drawerPlayer) {
+            try {
+              await this.submitMatchAction(
+                sess.match.id,
+                {
+                  authUserId: null,
+                  platformRoles: [],
+                  player: {
+                    id: drawerPlayer.id,
+                    displayName: drawerPlayer.displayName,
+                    avatarUrl: drawerPlayer.avatarUrl,
+                    isGuest: false,
+                    isBot: isBotTokenHash(drawerPlayer.guestTokenHash),
+                    platformRoles: [],
+                  },
+                },
+                {
+                  idempotencyKey: randomUUID(),
+                  expectedStateVersion: sess.stateVersion,
+                  action: { type: 'reveal_hint' },
+                },
+                { isAutoTimeout: true },
+              );
+              executed += 1;
+              continue;
+            } catch {
+              // Concurrent advance
+            }
+          }
+        }
+
+        // If a Bot is drawing and canvas is still empty, emit a playful procedural doodle
+        const drawerSide = sess.match.sides.find((s) => s.sideNo === dgState.drawerSide);
+        const drawerPlayer = drawerSide?.stageParticipant?.tournamentParticipant.player;
+        if (
+          drawerPlayer &&
+          isBotTokenHash(drawerPlayer.guestTokenHash) &&
+          this.realtimeBus.getDrawCanvas(sess.match.id).commands.length === 0
+        ) {
+          const stageRow = await this.prismaService.db.tournamentStage.findUnique({
+            where: { id: sess.match.stageId },
+            select: { tournament: { select: { roomId: true } } },
+          });
+          if (stageRow) {
+            const doodle: DrawCanvasCommand[] = [
+              {
+                kind: 'stroke',
+                color: '#2563eb',
+                size: 8,
+                tool: 'brush',
+                points: [
+                  [340, 260],
+                  [500, 140],
+                  [660, 260],
+                  [660, 440],
+                  [340, 440],
+                  [340, 260],
+                ],
+              },
+              {
+                kind: 'stroke',
+                color: '#f59e0b',
+                size: 10,
+                tool: 'brush',
+                points: [
+                  [460, 440],
+                  [460, 340],
+                  [540, 340],
+                  [540, 440],
+                ],
+              },
+              {
+                kind: 'stroke',
+                color: '#ef4444',
+                size: 10,
+                tool: 'brush',
+                points: [
+                  [200, 180],
+                  [230, 160],
+                  [260, 180],
+                  [230, 220],
+                  [200, 180],
+                ],
+              },
+            ];
+            for (const cmd of doodle) {
+              this.realtimeBus.appendDrawCommand(sess.match.id, dgState.turnIndex, cmd);
+              this.realtimeBus.emitToRoom(stageRow.tournament.roomId, 'match:draw:command', {
+                matchId: sess.match.id,
+                turnIndex: dgState.turnIndex,
+                command: cmd,
+              });
+            }
+          }
+        }
+
+        // Check non-drawer bot guessers
+        for (const side of sess.match.sides) {
+          const sidePlayer = side.stageParticipant?.tournamentParticipant.player;
+          if (!sidePlayer || !isBotTokenHash(sidePlayer.guestTokenHash)) continue;
+          const candidateAction = this.matchEngine.computeBotAction(
+            gameKey,
+            sess.authoritativeState,
+            side.sideNo,
+          );
+          if (candidateAction) {
+            targetSideNo = side.sideNo;
+            botAction = candidateAction;
+            break;
+          }
+        }
+        if (targetSideNo === null || !botAction) continue;
+      } else {
+        const actingSideNo = this.matchEngine.getActingSideNo(sess.authoritativeState);
+        if (actingSideNo === null) continue;
+        targetSideNo = actingSideNo;
+      }
+
+      const botSide = sess.match.sides.find((s) => s.sideNo === targetSideNo);
+      const botPlayer = botSide?.stageParticipant?.tournamentParticipant.player;
+      if (!botPlayer || !isBotTokenHash(botPlayer.guestTokenHash)) continue;
+
+      if (!botAction) {
+        botAction = this.matchEngine.computeBotAction(
+          gameKey,
+          sess.authoritativeState,
+          targetSideNo,
+        );
+      }
+      if (!botAction) continue;
+
+      const botActor: AuthenticatedActor = {
+        authUserId: null,
+        platformRoles: [],
+        player: {
+          id: botPlayer.id,
+          displayName: botPlayer.displayName,
+          avatarUrl: botPlayer.avatarUrl,
+          isGuest: false,
+          isBot: true,
+          platformRoles: [],
+        },
+      };
+
+      try {
+        await this.submitMatchAction(
+          sess.match.id,
+          botActor,
+          {
+            idempotencyKey: randomUUID(),
+            expectedStateVersion: sess.stateVersion,
+            action: botAction,
+          },
+          { isBotMove: true },
+        );
+        executed += 1;
+      } catch {
+        // Concurrent state version advance; safe to skip
+      }
+    }
+    return executed;
+  }
+
+  async processExpiredMatchTurns(): Promise<number> {
+    const now = new Date();
+    const expiredSessions = await this.prismaService.db.gameSession.findMany({
+      where: {
+        scope: 'match',
+        status: 'started',
+        turnDeadlineAt: { lte: now },
+      },
+      include: {
+        match: {
+          include: {
+            stage: {
+              include: {
+                tournament: {
+                  select: {
+                    roomId: true,
+                    room: { select: { id: true, name: true, ownerPlayerId: true, settings: true } },
+                  },
+                },
+                gameVersion: { include: { game: { select: { gameKey: true, name: true } } } },
+              },
+            },
+            sides: {
+              orderBy: { sideNo: 'asc' },
+              include: {
+                stageParticipant: {
+                  include: {
+                    tournamentParticipant: {
+                      include: {
+                        player: {
+                          select: {
+                            id: true,
+                            displayName: true,
+                            avatarUrl: true,
+                            authUserId: true,
+                            guestTokenHash: true,
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      take: 30,
+    });
+
+    let processed = 0;
+    for (const sess of expiredSessions) {
+      if (!sess.match || sess.match.status !== 'in_progress') continue;
+      const gameKey = sess.match.stage.gameVersion.game.gameKey;
+      const actingSideNo = this.matchEngine.getActingSideNo(sess.authoritativeState);
+      if (actingSideNo === null) continue;
+
+      const side = sess.match.sides.find((s) => s.sideNo === actingSideNo);
+      const sidePlayer = side?.stageParticipant?.tournamentParticipant.player;
+      if (!sidePlayer) continue;
+
+      const ctxObj = asRecord(sess.privateContext);
+      const afkMap = { ...asRecord(ctxObj['afkCounts']) };
+      const isPendingNope =
+        (sess.authoritativeState as { phase?: string } | null)?.phase === 'pending_nope';
+      const skipAfkIncrement = isPendingNope || gameKey === 'draw-and-guess';
+      const nextAfkCount = skipAfkIncrement
+        ? Number(afkMap[String(actingSideNo)] ?? 0)
+        : Number(afkMap[String(actingSideNo)] ?? 0) + 1;
+      if (!skipAfkIncrement) {
+        afkMap[String(actingSideNo)] = nextAfkCount;
+      }
+
+      const resolution = this.matchEngine.computeTimeoutAction(
+        gameKey,
+        sess.authoritativeState,
+        actingSideNo,
+        nextAfkCount,
+      );
+      if (!resolution) continue;
+
+      if (resolution.kind === 'forfeit') {
+        try {
+          await this.forfeitMatchByTimeout(
+            sess.match.id,
+            sess.id,
+            sess.stateVersion,
+            resolution.winnerSideNo,
+          );
+          processed += 1;
+        } catch {
+          // Concurrent update
+        }
+        continue;
+      }
+
+      if (!skipAfkIncrement) {
+        await this.prismaService.db.gameSession.update({
+          where: { id: sess.id },
+          data: {
+            privateContext: { ...ctxObj, afkCounts: afkMap } as Prisma.InputJsonObject,
+          },
+        });
+      }
+
+      const syntheticActor: AuthenticatedActor = {
+        authUserId: sidePlayer.authUserId,
+        platformRoles: [],
+        player: {
+          id: sidePlayer.id,
+          displayName: sidePlayer.displayName,
+          avatarUrl: sidePlayer.avatarUrl,
+          isGuest: sidePlayer.authUserId === null && !isBotTokenHash(sidePlayer.guestTokenHash),
+          isBot: isBotTokenHash(sidePlayer.guestTokenHash),
+          platformRoles: [],
+        },
+      };
+
+      try {
+        await this.submitMatchAction(
+          sess.match.id,
+          syntheticActor,
+          {
+            idempotencyKey: randomUUID(),
+            expectedStateVersion: sess.stateVersion,
+            action: resolution.action,
+          },
+          { isAutoTimeout: true },
+        );
+        processed += 1;
+      } catch {
+        // Concurrent player move landed just in time
+      }
+    }
+    return processed;
+  }
+
+  private async forfeitMatchByTimeout(
+    matchId: string,
+    sessionId: string,
+    expectedStateVersion: number,
+    winnerSideNo: number,
+  ): Promise<void> {
+    const { roomId, stageId, ownerPlayerId, shouldAutoFinalizeStage, publicView } =
+      await this.prismaService.db.$transaction(async (tx) => {
+        const match = await tx.match.findUnique({
+          where: { id: matchId },
+          include: {
+            stage: {
+              include: {
+                tournament: {
+                  select: {
+                    roomId: true,
+                    room: { select: { id: true, name: true, ownerPlayerId: true, settings: true } },
+                  },
+                },
+                gameVersion: { include: { game: { select: { gameKey: true, name: true } } } },
+              },
+            },
+            sides: {
+              orderBy: { sideNo: 'asc' },
+              include: {
+                stageParticipant: {
+                  include: {
+                    tournamentParticipant: {
+                      include: {
+                        player: {
+                          select: {
+                            id: true,
+                            displayName: true,
+                            authUserId: true,
+                            guestTokenHash: true,
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            sessions: { take: 1 },
+          },
+        });
+
+        if (!match || match.status !== 'in_progress' || !match.sessions[0]) {
+          throw new Error('Match no longer active');
+        }
+        const sess = match.sessions[0];
+        if (sess.stateVersion !== expectedStateVersion) {
+          throw new Error('State version changed');
+        }
+
+        const now = new Date();
+        const sessUpdate = await tx.gameSession.updateMany({
+          where: { id: sessionId, stateVersion: expectedStateVersion },
+          data: {
+            status: 'validated',
+            turnStageParticipantId: null,
+            turnDeadlineAt: null,
+            submittedAt: now,
+            stateVersion: sess.stateVersion + 1,
+          },
+        });
+        if (sessUpdate.count === 0) {
+          throw new Error('State version changed concurrently');
+        }
+
+        await tx.match.update({
+          where: { id: match.id },
+          data: {
+            status: 'completed',
+            outcome: 'forfeit',
+            winnerSideNo,
+            completedAt: now,
+          },
+        });
+
+        await tx.matchSide.updateMany({
+          where: { matchId: match.id, sideNo: winnerSideNo },
+          data: { isWinner: true },
+        });
+
+        await tx.gameActionEvent.deleteMany({ where: { sessionId } });
+
+        const roomSettings = parseRoomSettings(match.stage.tournament.room.settings);
+        const updatedSettings = this.updateSeriesScoresInSettings(
+          match.stage.tournament.room.settings,
+          match.sides,
+          winnerSideNo,
+        );
+        await tx.room.update({
+          where: { id: match.stage.tournament.roomId },
+          data: { settings: updatedSettings as Prisma.InputJsonObject },
+        });
+
+        for (const side of match.sides) {
+          const p = side.stageParticipant?.tournamentParticipant.player;
+          if (!p || !p.authUserId) continue;
+          const isWinner = side.sideNo === winnerSideNo;
+          const others = match.sides
+            .filter((o) => o.sideNo !== side.sideNo)
+            .map((o) => o.stageParticipant?.tournamentParticipant.player.displayName)
+            .filter((n): n is string => Boolean(n));
+          await this.recordAccountPlayHistoryInTx(tx, {
+            playerId: p.id,
+            authUserId: p.authUserId,
+            gameKey: match.stage.gameVersion.game.gameKey,
+            gameName: match.stage.gameVersion.game.name,
+            playMode: 'head_to_head',
+            roomName: match.stage.tournament.room.name,
+            outcomeLabel: isWinner ? 'Thắng do đối thủ quá giờ 🏆' : 'Xử thua quá giờ (AFK)',
+            isWin: isWinner,
+            scoreValue: isWinner ? 1 : 0,
+            opponentSummary: others.length === 1 ? `Đấu với ${others[0]}` : null,
+          });
+        }
+
+        await this.advanceBracketIfRoundCompleteInTx(tx, {
+          stageId: match.stageId,
+          roundNumber: match.roundNumber,
+          gameVersionId: match.stage.gameVersionId,
+          gameKey: match.stage.gameVersion.game.gameKey,
+          gameConfig: match.stage.gameConfig,
+          durationSeconds: match.stage.durationSeconds,
+          turnDurationSeconds: roomSettings.turnDurationSeconds,
+        });
+
+        const inMemory = {
+          ...match,
+          status: 'completed' as const,
+          outcome: 'forfeit' as const,
+          winnerSideNo,
+          sides: match.sides.map((s) => ({ ...s, isWinner: s.sideNo === winnerSideNo })),
+          sessions: [
+            {
+              ...sess,
+              stateVersion: sess.stateVersion + 1,
+              turnStageParticipantId: null,
+              turnDeadlineAt: null,
+            },
+          ],
+        };
+
+        const remainingInProgress = await tx.match.count({
+          where: { stageId: match.stageId, status: 'in_progress' },
+        });
+
+        return {
+          roomId: match.stage.tournament.roomId,
+          stageId: match.stageId,
+          ownerPlayerId: match.stage.tournament.room.ownerPlayerId,
+          shouldAutoFinalizeStage: remainingInProgress === 0,
+          publicView: this.mapMatchToView(
+            inMemory,
+            now.toISOString(),
+            match.stage.gameVersion.game.gameKey,
+            null,
+          ),
+        };
+      });
+
+    this.realtimeBus.emitToRoom(roomId, 'match:state', publicView);
+    this.realtimeBus.emitToRoom(roomId, 'match:completed', {
+      matchId: publicView.matchId,
+      stageId: publicView.stageId,
+      outcome: 'forfeit',
+      winnerSideNo,
+    });
+    if (shouldAutoFinalizeStage) {
+      const systemActor: AuthenticatedActor = {
+        authUserId: null,
+        platformRoles: ['admin'],
+        player: {
+          id: ownerPlayerId,
+          displayName: 'System',
+          avatarUrl: null,
+          isGuest: true,
+          isBot: false,
+          platformRoles: ['admin'],
+        },
+      };
+      try {
+        await this.finalizeStage(stageId, systemActor, randomUUID());
+      } catch {
+        // Concurrent finalize
+      }
+    } else {
+      this.realtimeBus.emitToRoom(roomId, 'tournament:updated', { roomId });
+    }
+  }
+
   async resetRoomForRematch(
     roomId: string,
     actor: AuthenticatedActor,
   ): Promise<{ readonly reset: true }> {
     assertUuid(roomId);
     await this.assertRoomHostOrAdmin(roomId, actor);
+
+    const roomRow = await this.prismaService.db.room.findUnique({
+      where: { id: roomId },
+      select: { status: true },
+    });
+    if (!roomRow || roomRow.status === 'cancelled' || roomRow.status === 'expired') {
+      throw new DomainException(
+        'ROOM_CLOSED',
+        'Phòng này đã đóng hoặc hết hạn, không thể mở ván mới.',
+        HttpStatus.CONFLICT,
+      );
+    }
 
     const tournament = await this.prismaService.db.tournament.findUnique({
       where: { roomId },
@@ -1952,11 +3220,15 @@ export class TournamentsService implements OnModuleDestroy {
       }
       await tx.tournamentParticipant.deleteMany({ where: { tournamentId: tournament.id } });
 
+      const firstStageId = tournament.stages[0]?.id ?? null;
       for (const st of tournament.stages) {
         await tx.tournamentStage.update({
           where: { id: st.id },
           data: {
-            status: 'ready',
+            status: st.id === firstStageId ? 'ready' : 'draft',
+            scheduledStartAt: null,
+            configLockedAt: null,
+            pausedAt: null,
             startedAt: null,
             deadlineAt: null,
             completedAt: null,
@@ -1968,6 +3240,7 @@ export class TournamentsService implements OnModuleDestroy {
         where: { id: tournament.id },
         data: {
           status: 'draft',
+          startedAt: null,
           completedAt: null,
         },
       });

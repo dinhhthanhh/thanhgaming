@@ -1,9 +1,5 @@
 import { z } from 'zod';
-import {
-  type ApiErrorCode,
-  ApiErrorBodySchema,
-  createApiSuccessEnvelopeSchema,
-} from '../common/api-envelope.js';
+import { type ApiErrorCode, createApiSuccessEnvelopeSchema } from '../common/api-envelope.js';
 import {
   ParticipantFormatSchema,
   PlayModeSchema,
@@ -112,7 +108,100 @@ export const RoomPresenceEventSchema = z.object({
 });
 export type RoomPresenceEvent = z.infer<typeof RoomPresenceEventSchema>;
 
-export const SocketAckErrorSchema = ApiErrorBodySchema;
+export const QUICK_REACTION_CODES = [
+  'laugh',
+  'fire',
+  'shock',
+  'clap',
+  'hurry',
+  'no_boom',
+  'gg',
+] as const;
+export const QuickReactionCodeSchema = z.enum(QUICK_REACTION_CODES);
+export type QuickReactionCode = z.infer<typeof QuickReactionCodeSchema>;
+
+export const RoomReactionPayloadSchema = z.object({
+  roomId: z.string().uuid(),
+  code: QuickReactionCodeSchema,
+});
+export type RoomReactionPayload = z.infer<typeof RoomReactionPayloadSchema>;
+
+export const RoomReactionEventSchema = z.object({
+  id: z.string().uuid(),
+  roomId: z.string().uuid(),
+  playerId: z.string().uuid(),
+  displayName: z.string(),
+  code: QuickReactionCodeSchema,
+  sentAt: z.string().datetime(),
+});
+export type RoomReactionEvent = z.infer<typeof RoomReactionEventSchema>;
+
+export const StageCountdownEventSchema = z.object({
+  stageId: z.string().uuid(),
+  scheduledStartAt: z.string().datetime(),
+  serverNow: z.string().datetime(),
+});
+export type StageCountdownEvent = z.infer<typeof StageCountdownEventSchema>;
+
+export const MatchPrivateStateEventSchema = z.object({
+  matchId: z.string().uuid(),
+  stateVersion: z.number().int().nonnegative(),
+  myPrivateState: z.record(z.string(), z.unknown()).nullable(),
+});
+export type MatchPrivateStateEvent = z.infer<typeof MatchPrivateStateEventSchema>;
+
+export const DrawStrokePointSchema = z.tuple([
+  z.number().int().min(0).max(1000),
+  z.number().int().min(0).max(1000),
+]);
+export type DrawStrokePoint = z.infer<typeof DrawStrokePointSchema>;
+
+export const DrawCanvasCommandSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('stroke'),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+    size: z.number().int().min(2).max(40),
+    tool: z.enum(['brush', 'eraser']),
+    points: z.array(DrawStrokePointSchema).min(1).max(160),
+  }),
+  z.object({
+    kind: z.literal('fill'),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+    x: z.number().int().min(0).max(1000),
+    y: z.number().int().min(0).max(1000),
+  }),
+  z.object({
+    kind: z.literal('undo'),
+  }),
+  z.object({
+    kind: z.literal('clear'),
+  }),
+]);
+export type DrawCanvasCommand = z.infer<typeof DrawCanvasCommandSchema>;
+
+export const MatchDrawCommandPayloadSchema = z.object({
+  matchId: z.string().uuid(),
+  turnIndex: z.number().int().min(0),
+  command: DrawCanvasCommandSchema,
+});
+export type MatchDrawCommandPayload = z.infer<typeof MatchDrawCommandPayloadSchema>;
+
+export interface MatchDrawCommandEvent {
+  readonly matchId: string;
+  readonly turnIndex: number;
+  readonly command: DrawCanvasCommand;
+}
+
+export const MatchDrawSyncPayloadSchema = z.object({
+  matchId: z.string().uuid(),
+});
+export type MatchDrawSyncPayload = z.infer<typeof MatchDrawSyncPayloadSchema>;
+
+export interface MatchDrawSyncResponse {
+  readonly matchId: string;
+  readonly turnIndex: number;
+  readonly commands: readonly DrawCanvasCommand[];
+}
 
 export type SocketAck<TData = unknown> =
   | { readonly ok: true; readonly data: TData }
