@@ -942,7 +942,12 @@ export class InMemoryPrismaStore {
                 .filter((ms) => ms.stageParticipantId === sp.id)
                 .map((ms) => ({
                   ...ms,
-                  match: this.matches.get(ms.matchId)!,
+                  match: {
+                    ...this.matches.get(ms.matchId)!,
+                    sessions: Array.from(this.sessions.values()).filter(
+                      (sess) => sess.matchId === ms.matchId,
+                    ),
+                  },
                 }));
 
               return {

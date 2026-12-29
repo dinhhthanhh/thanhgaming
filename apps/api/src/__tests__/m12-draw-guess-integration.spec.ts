@@ -1,5 +1,6 @@
 import { HttpStatus, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { normalizeVietnameseGuess } from '@thanhgaming/contracts';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppModule } from '../app.module.js';
@@ -109,7 +110,7 @@ describe('M12 API Integration — Draw & Guess & 4-Color Cờ Cá Ngựa', () =>
             participantFormat: 'free_for_all',
             durationSeconds: 900,
             maxAttempts: 1,
-            gameConfig: { rounds: 1, drawDurationSeconds: 60, allowCustomWords: true },
+            gameConfig: { rounds: 1, drawDurationSeconds: 60 },
           },
         ],
       })
@@ -147,8 +148,8 @@ describe('M12 API Integration — Draw & Guess & 4-Color Cờ Cá Ngựa', () =>
     expect(match.myPrivateState.wordChoices).toHaveLength(3);
     expect(guesserMatches.body.data[0].myPrivateState.wordChoices).toBeUndefined();
 
-    // Drawer picks custom hard word (150đ)
-    const startDraw = await request(server)
+    // Custom word submission is strictly rejected
+    const customReject = await request(server)
       .post(`/api/v1/matches/${match.matchId}/actions`)
       .set('Authorization', 'Bearer host-token')
       .send({
@@ -156,9 +157,25 @@ describe('M12 API Integration — Draw & Guess & 4-Color Cờ Cá Ngựa', () =>
         expectedStateVersion: match.stateVersion,
         action: { type: 'choose_custom_word', word: 'dưa hấu', difficulty: 'hard' },
       })
+      .expect(422);
+    expect(customReject.body.error.code).toBe('MATCH_ACTION_INVALID');
+
+    // Drawer picks the curated Hard Ca dao / Thành ngữ option (150đ)
+    const chosenWord: string = match.myPrivateState.wordChoices[2].word;
+    const chosenNorm = normalizeVietnameseGuess(chosenWord);
+    const closeGuess = chosenNorm.slice(0, -1);
+
+    const startDraw = await request(server)
+      .post(`/api/v1/matches/${match.matchId}/actions`)
+      .set('Authorization', 'Bearer host-token')
+      .send({
+        idempotencyKey: crypto.randomUUID(),
+        expectedStateVersion: match.stateVersion,
+        action: { type: 'choose_word', choiceIndex: 2 },
+      })
       .expect(200);
 
-    expect(JSON.stringify(startDraw.body.data.publicState)).not.toContain('dưa hấu');
+    expect(JSON.stringify(startDraw.body.data.publicState)).not.toContain(chosenWord);
 
     // Ephemeral RAM canvas buffer appends and clears without disk writes
     realtimeBus.appendDrawCommand(match.matchId, 0, {
@@ -182,25 +199,29 @@ describe('M12 API Integration — Draw & Guess & 4-Color Cờ Cá Ngựa', () =>
       .send({
         idempotencyKey: crypto.randomUUID(),
         expectedStateVersion: startDraw.body.data.stateVersion,
-        action: { type: 'submit_guess', text: 'dua ha' },
+        action: { type: 'submit_guess', text: closeGuess },
       })
       .expect(200);
 
-    expect(JSON.stringify(closeRes.body.data.publicState.publicChat)).not.toContain('dua ha');
+    expect(JSON.stringify(closeRes.body.data.publicState.publicChat)).not.toContain(closeGuess);
     expect(closeRes.body.data.myPrivateState.privateNotice.kind).toBe('close');
 
-    // Guesser answers correctly without diacritics -> drawer earns 150đ & phase moves to round_reveal
+    // Guesser answers correctly without diacritics -> drawer earns 150đ & turnHistory recorded
     const exactRes = await request(server)
       .post(`/api/v1/matches/${match.matchId}/actions`)
       .set('Cookie', p2Cookie)
       .send({
         idempotencyKey: crypto.randomUUID(),
         expectedStateVersion: closeRes.body.data.stateVersion,
-        action: { type: 'submit_guess', text: 'dua hau' },
+        action: { type: 'submit_guess', text: chosenNorm },
       })
       .expect(200);
 
     expect(exactRes.body.data.publicState.phase).toBe('round_reveal');
+    expect(exactRes.body.data.publicState.revealedAnswer).toBe(chosenWord);
     expect(exactRes.body.data.publicState.drawerAwardedPoints).toBe(150);
+    expect(exactRes.body.data.publicState.turnHistory).toHaveLength(1);
+    expect(exactRes.body.data.publicState.turnHistory[0].pointsBySide['1']).toBe(150);
+    expect(exactRes.body.data.publicState.turnHistory[0].pointsBySide['2']).toBeGreaterThan(0);
   });
 });

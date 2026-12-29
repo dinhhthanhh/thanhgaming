@@ -1372,7 +1372,8 @@ export const TournamentArena = memo(function TournamentArena({
                               ? `${formatSecondsFromMs(row.elapsedMs)}${
                                   row.movesCount ? ` (${row.movesCount} bước)` : ''
                                 }`
-                              : room.playMode === 'score_attack'
+                              : room.playMode === 'score_attack' ||
+                                  activeStage.gameKey === 'draw-and-guess'
                                 ? `${row.score ?? 0} điểm`
                                 : `${row.score ?? 0} trận thắng`}
                         </span>

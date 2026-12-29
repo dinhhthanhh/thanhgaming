@@ -3,7 +3,7 @@ import {
   DRAWER_POINTS_BY_DIFFICULTY,
   DRAW_GUESS_DIFFICULTY_LABELS_VI,
   type DrawGuessDifficulty,
-  DrawGuessDifficultySchema,
+  type DrawGuessOnlineWordPools,
   type DrawGuessWordOption,
   buildHintRevealOrder,
   classifyVietnameseGuess,
@@ -16,7 +16,6 @@ import {
 export const DrawAndGuessConfigSchema = z.object({
   rounds: z.number().int().min(1).max(5).default(2),
   drawDurationSeconds: z.number().int().min(45).max(120).default(75),
-  allowCustomWords: z.boolean().default(true),
 });
 export type DrawAndGuessConfig = z.infer<typeof DrawAndGuessConfigSchema>;
 
@@ -27,11 +26,6 @@ export const DrawAndGuessActionSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('reroll_words'),
-  }),
-  z.object({
-    type: z.literal('choose_custom_word'),
-    word: z.string().trim().min(2).max(36),
-    difficulty: DrawGuessDifficultySchema,
   }),
   z.object({
     type: z.literal('submit_guess'),
@@ -45,6 +39,18 @@ export const DrawAndGuessActionSchema = z.discriminatedUnion('type', [
   }),
 ]);
 export type DrawAndGuessAction = z.infer<typeof DrawAndGuessActionSchema>;
+
+export interface DrawGuessTurnSummary {
+  readonly turnIndex: number;
+  readonly roundNumber: number;
+  readonly drawerSide: number;
+  readonly word: string;
+  readonly difficulty: DrawGuessDifficulty;
+  readonly category: string;
+  readonly drawerPoints: number;
+  readonly pointsBySide: Readonly<Record<string, number>>;
+  readonly reasonText: string;
+}
 
 export interface DrawGuessChatEntry {
   readonly id: string;
@@ -64,7 +70,6 @@ export interface DrawAndGuessAuthoritativeState {
   readonly playerCount: number;
   readonly totalRounds: number;
   readonly drawDurationSeconds: number;
-  readonly allowCustomWords: boolean;
   readonly seed: string;
   readonly roundNumber: number;
   readonly turnIndex: number;
@@ -75,6 +80,7 @@ export interface DrawAndGuessAuthoritativeState {
   readonly rerollsRemaining: number;
   readonly secretWord: string | null;
   readonly difficulty: DrawGuessDifficulty | null;
+  readonly wordCategory: string | null;
   readonly drawerMaxPoints: number;
   readonly drawStartedAtMs: number | null;
   readonly hintOrder: readonly number[];
@@ -82,6 +88,7 @@ export interface DrawAndGuessAuthoritativeState {
   readonly revealedIndices: readonly number[];
   readonly scores: Readonly<Record<string, number>>;
   readonly turnPointsEarned: Readonly<Record<string, number>>;
+  readonly turnHistory: readonly DrawGuessTurnSummary[];
   readonly guessedSides: readonly number[];
   readonly drawerAwardedPoints: number;
   readonly usedWordsNormalized: readonly string[];
@@ -96,13 +103,13 @@ export interface DrawAndGuessPublicState {
   readonly playerCount: number;
   readonly totalRounds: number;
   readonly drawDurationSeconds: number;
-  readonly allowCustomWords: boolean;
   readonly roundNumber: number;
   readonly turnIndex: number;
   readonly drawerSide: number;
   readonly activeSide: number;
   readonly phase: 'choosing_word' | 'drawing' | 'round_reveal';
   readonly difficulty: DrawGuessDifficulty | null;
+  readonly wordCategory: string | null;
   readonly drawerMaxPoints: number;
   readonly maskedWord: string;
   readonly wordLength: number;
@@ -112,6 +119,7 @@ export interface DrawAndGuessPublicState {
   readonly revealedAnswer: string | null;
   readonly scores: Readonly<Record<string, number>>;
   readonly turnPointsEarned: Readonly<Record<string, number>>;
+  readonly turnHistory: readonly DrawGuessTurnSummary[];
   readonly guessedSides: readonly number[];
   readonly drawerAwardedPoints: number;
   readonly publicChat: readonly DrawGuessChatEntry[];
@@ -159,6 +167,7 @@ function enterDrawingPhase(
   state: DrawAndGuessAuthoritativeState,
   word: string,
   difficulty: DrawGuessDifficulty,
+  category: string,
   nowMs: number,
 ): DrawAndGuessAuthoritativeState {
   const cleanWord = word.trim().replace(/\s+/g, ' ');
@@ -172,7 +181,7 @@ function enterDrawingPhase(
   const chat = pushChat(state, {
     sideNo: null,
     kind: 'system',
-    text: `Bắt đầu vẽ! Mức độ ${DRAW_GUESS_DIFFICULTY_LABELS_VI[difficulty]} (người vẽ tối đa ${drawerMaxPoints}đ).`,
+    text: `Bắt đầu vẽ! Mức độ ${DRAW_GUESS_DIFFICULTY_LABELS_VI[difficulty]} · ${category} (người vẽ tối đa ${drawerMaxPoints}đ).`,
   });
 
   return {
@@ -180,6 +189,7 @@ function enterDrawingPhase(
     phase: 'drawing',
     secretWord: cleanWord,
     difficulty,
+    wordCategory: category,
     drawerMaxPoints,
     drawStartedAtMs: nowMs,
     hintOrder,
@@ -192,7 +202,7 @@ function enterDrawingPhase(
     privateNotices: {},
     publicChat: chat.publicChat,
     chatSeq: chat.chatSeq,
-    lastEventText: `Đang vẽ từ mức ${DRAW_GUESS_DIFFICULTY_LABELS_VI[difficulty]} (${cleanWord.replace(/\s+/g, '').length} chữ cái)!`,
+    lastEventText: `Đang vẽ từ mức ${DRAW_GUESS_DIFFICULTY_LABELS_VI[difficulty]} · ${category} (${cleanWord.replace(/\s+/g, '').length} chữ cái)!`,
   };
 }
 
@@ -206,11 +216,26 @@ function enterRevealPhase(
     ...state.scores,
     [drawerKey]: (state.scores[drawerKey] ?? 0) + drawerPoints,
   };
-  const nextTurnPts = {
-    ...state.turnPointsEarned,
-    [drawerKey]: drawerPoints,
-  };
+  const pointsBySide: Record<string, number> = {};
+  for (let s = 1; s <= state.playerCount; s += 1) {
+    const key = String(s);
+    pointsBySide[key] = s === state.drawerSide ? drawerPoints : (state.turnPointsEarned[key] ?? 0);
+  }
   const answer = state.secretWord ?? '';
+  const summary: DrawGuessTurnSummary = {
+    turnIndex: state.turnIndex,
+    roundNumber: state.roundNumber,
+    drawerSide: state.drawerSide,
+    word: answer,
+    difficulty: state.difficulty ?? 'easy',
+    category: state.wordCategory ?? 'Từ điển · Cơ bản',
+    drawerPoints,
+    pointsBySide,
+    reasonText,
+  };
+  const nextHistory = state.turnHistory.some((t) => t.turnIndex === state.turnIndex)
+    ? state.turnHistory
+    : [...state.turnHistory, summary];
   const chat = pushChat(state, {
     sideNo: null,
     kind: 'system',
@@ -221,7 +246,8 @@ function enterRevealPhase(
     ...state,
     phase: 'round_reveal',
     scores: nextScores,
-    turnPointsEarned: nextTurnPts,
+    turnPointsEarned: pointsBySide,
+    turnHistory: nextHistory,
     drawerAwardedPoints: drawerPoints,
     publicChat: chat.publicChat,
     chatSeq: chat.chatSeq,
@@ -233,7 +259,7 @@ export function createInitialDrawAndGuessState(
   playerCount: number,
   seed: string,
   rawConfig?: unknown,
-  externalOnlineWords: readonly string[] = [],
+  onlinePools: DrawGuessOnlineWordPools = {},
 ): DrawAndGuessAuthoritativeState {
   const safeCount = Math.min(10, Math.max(2, Math.floor(playerCount)));
   const cfg = DrawAndGuessConfigSchema.parse(rawConfig ?? {});
@@ -241,12 +267,11 @@ export function createInitialDrawAndGuessState(
   for (let s = 1; s <= safeCount; s += 1) {
     scores[String(s)] = 0;
   }
-  const choices = pickWordChoicesForTurn(`${seed}:turn:0:r0`, [], externalOnlineWords);
+  const choices = pickWordChoicesForTurn(`${seed}:turn:0:r0`, [], onlinePools);
   return {
     playerCount: safeCount,
     totalRounds: cfg.rounds,
     drawDurationSeconds: cfg.drawDurationSeconds,
-    allowCustomWords: cfg.allowCustomWords,
     seed,
     roundNumber: 1,
     turnIndex: 0,
@@ -257,6 +282,7 @@ export function createInitialDrawAndGuessState(
     rerollsRemaining: 3,
     secretWord: null,
     difficulty: null,
+    wordCategory: null,
     drawerMaxPoints: 100,
     drawStartedAtMs: null,
     hintOrder: [],
@@ -264,6 +290,7 @@ export function createInitialDrawAndGuessState(
     revealedIndices: [],
     scores,
     turnPointsEarned: {},
+    turnHistory: [],
     guessedSides: [],
     drawerAwardedPoints: 0,
     usedWordsNormalized: [],
@@ -272,7 +299,7 @@ export function createInitialDrawAndGuessState(
         id: 'c0',
         sideNo: null,
         kind: 'system',
-        text: 'Chào mừng tới Vẽ & Đoán Từ! Vòng 1 bắt đầu — mời người vẽ chọn từ khóa.',
+        text: 'Chào mừng tới Vẽ & Đoán Từ! Vòng 1 bắt đầu — mời người vẽ chọn từ trong Từ điển hoặc Ca dao.',
       },
     ],
     privateNotices: {},
@@ -287,7 +314,7 @@ export function applyDrawAndGuessAction(
   actorSideNo: number,
   rawAction: unknown,
   nowMs: number,
-  externalOnlineWords: readonly string[] = [],
+  onlinePools: DrawGuessOnlineWordPools = {},
 ): DrawAndGuessTransitionResult {
   const parsed = DrawAndGuessActionSchema.safeParse(rawAction);
   if (!parsed.success) {
@@ -311,7 +338,7 @@ export function applyDrawAndGuessAction(
       finished: false,
       outcome: null,
       winnerSideNo: null,
-      nextState: enterDrawingPhase(state, chosen.word, chosen.difficulty, nowMs),
+      nextState: enterDrawingPhase(state, chosen.word, chosen.difficulty, chosen.category, nowMs),
     };
   }
 
@@ -330,7 +357,7 @@ export function applyDrawAndGuessAction(
     const fresh = pickWordChoicesForTurn(
       `${state.seed}:turn:${state.turnIndex}:reroll:${nextRerolls}`,
       [...state.usedWordsNormalized, ...currentNorms],
-      externalOnlineWords,
+      onlinePools,
     );
     return {
       ok: true,
@@ -343,28 +370,6 @@ export function applyDrawAndGuessAction(
         rerollsRemaining: nextRerolls,
         lastEventText: `Người vẽ vừa đổi 3 từ khóa mới (còn ${nextRerolls} lần đổi).`,
       },
-    };
-  }
-
-  if (action.type === 'choose_custom_word') {
-    if (state.phase !== 'choosing_word') {
-      return { ok: false, reason: 'Chỉ được nhập từ trước khi bắt đầu vẽ.' };
-    }
-    if (actorSideNo !== state.drawerSide) {
-      return { ok: false, reason: 'Chỉ người vẽ mới được chọn từ.' };
-    }
-    if (!state.allowCustomWords) {
-      return { ok: false, reason: 'Phòng này không bật chế độ tự nhập từ.' };
-    }
-    if (normalizeVietnameseGuess(action.word).length < 2) {
-      return { ok: false, reason: 'Từ khóa tự nhập phải có ít nhất 2 chữ cái.' };
-    }
-    return {
-      ok: true,
-      finished: false,
-      outcome: null,
-      winnerSideNo: null,
-      nextState: enterDrawingPhase(state, action.word, action.difficulty, nowMs),
     };
   }
 
@@ -559,6 +564,7 @@ export function applyDrawAndGuessAction(
         state,
         state.wordChoices[0].word,
         state.wordChoices[0].difficulty,
+        state.wordChoices[0].category,
         nowMs,
       ),
     };
@@ -614,7 +620,7 @@ export function applyDrawAndGuessAction(
   const freshChoices = pickWordChoicesForTurn(
     `${state.seed}:turn:${nextTurnIndex}:r0`,
     state.usedWordsNormalized,
-    externalOnlineWords,
+    onlinePools,
   );
   const chat = pushChat(state, {
     sideNo: null,
@@ -638,6 +644,7 @@ export function applyDrawAndGuessAction(
       rerollsRemaining: 3,
       secretWord: null,
       difficulty: null,
+      wordCategory: null,
       drawerMaxPoints: 100,
       drawStartedAtMs: null,
       hintOrder: [],
@@ -665,13 +672,13 @@ export function projectDrawGuessPublicState(
     playerCount: state.playerCount,
     totalRounds: state.totalRounds,
     drawDurationSeconds: state.drawDurationSeconds,
-    allowCustomWords: state.allowCustomWords,
     roundNumber: state.roundNumber,
     turnIndex: state.turnIndex,
     drawerSide: state.drawerSide,
     activeSide: state.activeSide,
     phase: state.phase,
     difficulty: state.difficulty,
+    wordCategory: state.wordCategory ?? null,
     drawerMaxPoints: state.drawerMaxPoints,
     maskedWord:
       state.phase === 'round_reveal'
@@ -686,6 +693,7 @@ export function projectDrawGuessPublicState(
     revealedAnswer: state.phase === 'round_reveal' ? state.secretWord : null,
     scores: state.scores,
     turnPointsEarned: state.turnPointsEarned,
+    turnHistory: state.turnHistory ?? [],
     guessedSides: state.guessedSides,
     drawerAwardedPoints: state.drawerAwardedPoints,
     publicChat: state.publicChat,

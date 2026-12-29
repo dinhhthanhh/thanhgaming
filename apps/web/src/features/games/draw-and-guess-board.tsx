@@ -5,7 +5,6 @@ import {
   type DrawAndGuessPrivateView,
   type DrawAndGuessPublicState,
   type DrawCanvasCommand,
-  type DrawGuessDifficulty,
   type DrawStrokePoint,
   type MatchDrawCommandEvent,
   type MatchDrawSyncResponse,
@@ -217,9 +216,6 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
 }: DrawAndGuessBoardProps) {
   const [isSending, setIsSending] = useState(false);
   const [guessInput, setGuessInput] = useState('');
-  const [customOpen, setCustomOpen] = useState(false);
-  const [customWord, setCustomWord] = useState('');
-  const [customDiff, setCustomDiff] = useState<DrawGuessDifficulty>('medium');
   const [error, setError] = useState<string | null>(null);
 
   // Canvas drawing tool state
@@ -469,6 +465,25 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
       .sort((a, b) => b.score - a.score || a.side.sideNo - b.side.sideNo);
   }, [match.sides, state]);
 
+  const turnHistory = useMemo(() => state?.turnHistory ?? [], [state?.turnHistory]);
+  const latestTurn = turnHistory.length > 0 ? turnHistory[turnHistory.length - 1] : null;
+
+  const revealRows = useMemo(() => {
+    if (!state) return [];
+    return match.sides
+      .map((s) => ({
+        side: s,
+        earned:
+          latestTurn?.pointsBySide[String(s.sideNo)] ??
+          state.turnPointsEarned[String(s.sideNo)] ??
+          0,
+        total: state.scores[String(s.sideNo)] ?? 0,
+        isDrawer: s.sideNo === state.drawerSide,
+        guessed: state.guessedSides.includes(s.sideNo),
+      }))
+      .sort((a, b) => b.earned - a.earned || b.total - a.total || a.side.sideNo - b.side.sideNo);
+  }, [latestTurn, match.sides, state]);
+
   if (!state) return null;
 
   const drawerSide = match.sides.find((s) => s.sideNo === state.drawerSide);
@@ -495,6 +510,7 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
               }`}
             >
               {DRAW_GUESS_DIFFICULTY_LABELS_VI[state.difficulty]} · {state.drawerMaxPoints}đ
+              {state.wordCategory ? ` · ${state.wordCategory}` : ''}
             </span>
           )}
         </div>
@@ -570,19 +586,19 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
                         Chọn từ khóa bạn muốn vẽ!
                       </h3>
                       <p className="mt-0.5 text-xs text-slate-300">
-                        Cả phòng đoán đúng hết: Dễ <strong>+100đ</strong> · Trung bình{' '}
-                        <strong>+125đ</strong> · Khó <strong>+150đ</strong>
+                        Nguồn: <strong>Từ điển Tiếng Việt</strong> (Dễ +100đ · Trung bình +125đ)
+                        &amp; <strong>Ca dao / Thành ngữ</strong> (Khó +150đ)
                       </p>
                     </div>
 
-                    <div className="grid w-full max-w-lg gap-2.5 sm:grid-cols-3">
+                    <div className="grid w-full max-w-2xl gap-2.5 sm:grid-cols-3">
                       {priv.wordChoices.map((opt, idx) => (
                         <button
                           key={`${opt.difficulty}-${opt.word}`}
                           type="button"
                           disabled={isSending}
                           onClick={() => void sendAction({ type: 'choose_word', choiceIndex: idx })}
-                          className={`flex flex-col items-center gap-1 rounded-xl border-2 p-3 transition hover:scale-105 disabled:opacity-50 ${
+                          className={`flex flex-col items-center justify-between gap-1.5 rounded-xl border-2 p-3 text-center transition hover:scale-105 disabled:opacity-50 ${
                             opt.difficulty === 'easy'
                               ? 'border-emerald-400/70 bg-emerald-500/15 text-emerald-100'
                               : opt.difficulty === 'medium'
@@ -594,75 +610,24 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
                             {DRAW_GUESS_DIFFICULTY_LABELS_VI[opt.difficulty]} · +
                             {opt.drawerMaxPoints}đ
                           </span>
-                          <span className="text-sm font-black">{opt.word}</span>
-                          <span className="text-[10px] opacity-70">{opt.category}</span>
+                          <span className="text-sm font-black leading-snug">{opt.word}</span>
+                          <span className="rounded-full bg-slate-950/40 px-2 py-0.5 text-[10px] opacity-85">
+                            {opt.category}
+                          </span>
                         </button>
                       ))}
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-center gap-2">
-                      {(priv.rerollsRemaining ?? 0) > 0 && (
-                        <button
-                          type="button"
-                          disabled={isSending}
-                          onClick={() => void sendAction({ type: 'reroll_words' })}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400/50 bg-indigo-500/20 px-3.5 py-2 text-xs font-bold text-indigo-100 hover:bg-indigo-500/30 disabled:opacity-50"
-                        >
-                          <RefreshCw className="h-3.5 w-3.5" />
-                          Đổi 3 từ khác ({priv.rerollsRemaining})
-                        </button>
-                      )}
-                      {state.allowCustomWords && (
-                        <button
-                          type="button"
-                          onClick={() => setCustomOpen((v) => !v)}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-600 bg-slate-800 px-3.5 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                          Tự nhập từ riêng
-                        </button>
-                      )}
-                    </div>
-
-                    {customOpen && state.allowCustomWords && (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          if (customWord.trim().length < 2) return;
-                          void sendAction({
-                            type: 'choose_custom_word',
-                            word: customWord.trim(),
-                            difficulty: customDiff,
-                          });
-                        }}
-                        className="flex w-full max-w-md flex-wrap items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-900 p-3"
+                    {(priv.rerollsRemaining ?? 0) > 0 && (
+                      <button
+                        type="button"
+                        disabled={isSending}
+                        onClick={() => void sendAction({ type: 'reroll_words' })}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400/50 bg-indigo-500/20 px-3.5 py-2 text-xs font-bold text-indigo-100 hover:bg-indigo-500/30 disabled:opacity-50"
                       >
-                        <input
-                          type="text"
-                          maxLength={36}
-                          placeholder="Nhập từ tiếng Việt bất kỳ..."
-                          value={customWord}
-                          onChange={(e) => setCustomWord(e.target.value)}
-                          className="min-w-[160px] flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white outline-none focus:border-emerald-400"
-                        />
-                        <select
-                          aria-label="Mức độ từ tự nhập"
-                          value={customDiff}
-                          onChange={(e) => setCustomDiff(e.target.value as DrawGuessDifficulty)}
-                          className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white"
-                        >
-                          <option value="easy">Dễ (100đ)</option>
-                          <option value="medium">TB (125đ)</option>
-                          <option value="hard">Khó (150đ)</option>
-                        </select>
-                        <button
-                          type="submit"
-                          disabled={isSending || customWord.trim().length < 2}
-                          className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 disabled:opacity-50"
-                        >
-                          Vẽ ngay!
-                        </button>
-                      </form>
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        Đổi 3 từ khác ({priv.rerollsRemaining})
+                      </button>
                     )}
                   </>
                 ) : (
@@ -679,18 +644,69 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
               </div>
             )}
 
-            {/* Lớp công bố đáp án cuối lượt */}
+            {/* Lớp công bố đáp án cuối lượt + điểm từng người */}
             {state.phase === 'round_reveal' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/85 p-5 text-center backdrop-blur-sm">
-                <p className="text-xs font-bold uppercase tracking-widest text-amber-300">
-                  Đáp án chính xác là
+              <div className="absolute inset-0 flex flex-col items-center justify-start gap-2.5 overflow-y-auto bg-slate-950/92 p-4 text-center backdrop-blur-sm sm:justify-center sm:p-5">
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  <span className="text-[11px] font-bold uppercase tracking-widest text-amber-300">
+                    Đáp án lượt {state.turnIndex + 1} (Vòng {state.roundNumber})
+                  </span>
+                  {state.difficulty && (
+                    <span className="rounded-full bg-indigo-500/25 px-2 py-0.5 text-[10px] font-bold text-indigo-200">
+                      {DRAW_GUESS_DIFFICULTY_LABELS_VI[state.difficulty]}
+                      {state.wordCategory ? ` · ${state.wordCategory}` : ''}
+                    </span>
+                  )}
+                </div>
+
+                <p className="text-2xl font-black text-emerald-300 sm:text-3xl">
+                  {state.revealedAnswer}
                 </p>
-                <p className="text-3xl font-black text-emerald-300">{state.revealedAnswer}</p>
-                <p className="text-xs text-slate-200">
-                  Người vẽ ({drawerSide?.displayName}) nhận{' '}
-                  <strong className="text-amber-300">+{state.drawerAwardedPoints} điểm</strong>
-                </p>
-                <p className="text-[11px] text-slate-400">Chuẩn bị sang lượt tiếp theo...</p>
+
+                {latestTurn?.reasonText && (
+                  <p className="text-[11px] font-medium text-slate-300">{latestTurn.reasonText}</p>
+                )}
+
+                <div className="mt-1 grid w-full max-w-md gap-1.5">
+                  {revealRows.map((r) => {
+                    const isMe = Boolean(viewerId && r.side.playerId === viewerId);
+                    return (
+                      <div
+                        key={r.side.sideNo}
+                        className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-xs ${
+                          isMe
+                            ? 'border-indigo-400/60 bg-indigo-500/20 text-white'
+                            : 'border-slate-800 bg-slate-900/80 text-slate-200'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="truncate font-bold">
+                            {r.side.displayName}
+                            {isMe ? ' (Bạn)' : ''}
+                            {r.side.isBot ? ' 🤖' : ''}
+                          </span>
+                          <span className="shrink-0 rounded-full bg-slate-950/60 px-1.5 py-0.5 text-[10px] text-slate-300">
+                            {r.isDrawer ? '🎨 Họa sĩ' : r.guessed ? '✓ Đoán đúng' : 'Chưa đoán ra'}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2 font-mono">
+                          <span
+                            className={`font-black ${
+                              r.earned > 0 ? 'text-emerald-300' : 'text-slate-500'
+                            }`}
+                          >
+                            +{r.earned}đ
+                          </span>
+                          <span className="text-[10px] text-amber-300">Tổng {r.total}đ</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {match.status === 'in_progress' && (
+                  <p className="text-[11px] text-slate-400">Chuẩn bị sang lượt tiếp theo...</p>
+                )}
               </div>
             )}
           </div>
@@ -794,28 +810,39 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
               Bảng điểm trực tiếp
             </p>
             <div className="space-y-1.5">
-              {rankedSides.map((item, idx) => (
-                <div
-                  key={item.side.sideNo}
-                  className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs ${
-                    item.guessed
-                      ? 'bg-emerald-500/15 text-emerald-100'
-                      : item.isDrawerNow
-                        ? 'bg-indigo-500/20 text-indigo-100'
-                        : 'bg-slate-950/60 text-slate-200'
-                  }`}
-                >
-                  <span className="truncate font-bold">
-                    #{idx + 1} {item.side.displayName}
-                    {item.side.isBot ? ' 🤖' : ''}
-                    {item.isDrawerNow ? ' 🎨' : ''}
-                    {item.guessed ? ' ✓' : ''}
-                  </span>
-                  <span className="shrink-0 font-mono font-extrabold text-amber-300">
-                    {item.score}đ
-                  </span>
-                </div>
-              ))}
+              {rankedSides.map((item, idx) => {
+                const isMe = Boolean(viewerId && item.side.playerId === viewerId);
+                return (
+                  <div
+                    key={item.side.sideNo}
+                    className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs ${
+                      item.guessed
+                        ? 'bg-emerald-500/15 text-emerald-100'
+                        : item.isDrawerNow
+                          ? 'bg-indigo-500/20 text-indigo-100'
+                          : isMe
+                            ? 'border border-indigo-500/30 bg-slate-900 text-white'
+                            : 'bg-slate-950/60 text-slate-200'
+                    }`}
+                  >
+                    <span className="truncate font-bold">
+                      #{idx + 1} {item.side.displayName}
+                      {isMe ? ' (Bạn)' : ''}
+                      {item.side.isBot ? ' 🤖' : ''}
+                      {item.isDrawerNow ? ' 🎨' : ''}
+                      {item.guessed ? ' ✓' : ''}
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1.5 font-mono">
+                      {item.earned > 0 && (
+                        <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-black text-emerald-300">
+                          +{item.earned}đ
+                        </span>
+                      )}
+                      <span className="font-extrabold text-amber-300">{item.score}đ</span>
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
@@ -909,6 +936,131 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
           </div>
         </div>
       </div>
+
+      {/* Bảng điểm qua từng vòng — hiển thị công khai cho tất cả mọi người */}
+      {turnHistory.length > 0 && (
+        <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-indigo-200">
+              <Trophy className="h-3.5 w-3.5 text-amber-400" />
+              Bảng điểm qua từng vòng ({turnHistory.length} lượt đã công bố)
+            </h4>
+            <span className="text-[11px] text-slate-400">
+              🎨 Điểm người vẽ · +đ Điểm đoán đúng · Công khai cho cả phòng
+            </span>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[560px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-800 text-[11px] text-slate-400">
+                  <th className="py-2 pr-3 font-bold">Vòng</th>
+                  <th className="py-2 pr-3 font-bold">Người vẽ</th>
+                  <th className="py-2 pr-3 font-bold">Từ khóa</th>
+                  {match.sides.map((s) => {
+                    const isMe = Boolean(viewerId && s.playerId === viewerId);
+                    return (
+                      <th
+                        key={s.sideNo}
+                        className={`px-2 py-2 text-right font-bold ${
+                          isMe ? 'bg-indigo-500/10 text-indigo-200' : 'text-slate-300'
+                        }`}
+                      >
+                        <span className="block max-w-[110px] truncate ml-auto">
+                          {s.displayName}
+                          {isMe ? ' (Bạn)' : ''}
+                        </span>
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {turnHistory.map((t) => {
+                  const tDrawer = match.sides.find((s) => s.sideNo === t.drawerSide);
+                  return (
+                    <tr key={t.turnIndex} className="hover:bg-slate-800/30">
+                      <td className="whitespace-nowrap py-2 pr-3 font-mono font-bold text-slate-300">
+                        V{t.roundNumber} · L{t.turnIndex + 1}
+                      </td>
+                      <td className="py-2 pr-3 text-slate-200">
+                        <span className="block max-w-[120px] truncate font-semibold">
+                          {tDrawer?.displayName ?? `#${t.drawerSide}`}
+                        </span>
+                      </td>
+                      <td className="py-2 pr-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-emerald-300">{t.word}</span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                              t.difficulty === 'easy'
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : t.difficulty === 'medium'
+                                  ? 'bg-amber-500/15 text-amber-300'
+                                  : 'bg-rose-500/15 text-rose-300'
+                            }`}
+                          >
+                            {DRAW_GUESS_DIFFICULTY_LABELS_VI[t.difficulty]}
+                          </span>
+                        </div>
+                      </td>
+                      {match.sides.map((s) => {
+                        const isMe = Boolean(viewerId && s.playerId === viewerId);
+                        const pts = t.pointsBySide[String(s.sideNo)] ?? 0;
+                        const wasDrawer = s.sideNo === t.drawerSide;
+                        return (
+                          <td
+                            key={s.sideNo}
+                            className={`whitespace-nowrap px-2 py-2 text-right font-mono ${
+                              isMe ? 'bg-indigo-500/10' : ''
+                            }`}
+                          >
+                            <span
+                              className={
+                                pts > 0
+                                  ? 'font-extrabold text-emerald-300'
+                                  : 'font-medium text-slate-500'
+                              }
+                            >
+                              {wasDrawer ? '🎨 ' : ''}
+                              {pts > 0 ? `+${pts}đ` : '0đ'}
+                            </span>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-slate-700 bg-slate-950/60 font-mono text-xs font-extrabold">
+                  <td colSpan={3} className="py-2.5 pr-3 font-sans text-amber-300">
+                    Tổng điểm hiện tại
+                  </td>
+                  {match.sides.map((s) => {
+                    const isMe = Boolean(viewerId && s.playerId === viewerId);
+                    const total = state.scores[String(s.sideNo)] ?? 0;
+                    const rank = rankedSides.findIndex((r) => r.side.sideNo === s.sideNo) + 1;
+                    return (
+                      <td
+                        key={s.sideNo}
+                        className={`whitespace-nowrap px-2 py-2.5 text-right ${
+                          isMe ? 'bg-indigo-500/15 text-amber-200' : 'text-amber-300'
+                        }`}
+                      >
+                        {total}đ{' '}
+                        <span className="ml-1 rounded bg-slate-800 px-1 py-0.5 text-[10px] text-slate-300">
+                          #{rank}
+                        </span>
+                      </td>
+                    );
+                  })}
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 });

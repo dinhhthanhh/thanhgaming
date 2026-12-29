@@ -256,12 +256,12 @@ export class MatchEngineService {
       >;
     }
     if (gameKey === 'draw-and-guess') {
-      const onlineWords = this.drawWordService?.getCachedOnlineWords() ?? [];
+      const onlinePools = this.drawWordService?.getCachedWordPools() ?? {};
       return createInitialDrawAndGuessState(
         playerCount,
         seed,
         gameConfig,
-        onlineWords,
+        onlinePools,
       ) as unknown as Record<string, unknown>;
     }
     if (gameKey === 'caro') {
@@ -594,13 +594,13 @@ export class MatchEngineService {
           HttpStatus.FORBIDDEN,
         );
       }
-      const onlineWords = this.drawWordService?.getCachedOnlineWords() ?? [];
+      const onlinePools = this.drawWordService?.getCachedWordPools() ?? {};
       const transition = applyDrawAndGuessAction(
         state,
         params.actorSideNo,
         params.action,
         params.nowMs ?? Date.now(),
-        onlineWords,
+        onlinePools,
       );
       if (!transition.ok) {
         throw new DomainException(

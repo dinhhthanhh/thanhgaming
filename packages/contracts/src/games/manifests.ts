@@ -148,7 +148,7 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
     version: '1.0.0',
     name: 'Vẽ & Đoán Từ',
     description:
-      'Lần lượt từng người chọn từ Dễ (100đ), Trung bình (125đ), Khó (150đ) từ kho từ tiếng Việt vô hạn rồi vẽ trực tiếp cho cả phòng đoán không dấu! Đoán càng nhanh điểm càng cao, gần đúng báo riêng không lộ chat.',
+      'Lần lượt từng người chọn từ Dễ (100đ) hoặc Trung bình (125đ) từ Từ điển Tiếng Việt, hoặc Khó (150đ) từ kho Ca dao / Thành ngữ rồi vẽ cho cả phòng đoán không dấu! Hết lượt công bố đáp án cùng điểm cộng của từng người qua mọi vòng.',
     category: 'party',
     experienceCategory: 'party_ffa',
     supportedPlayModes: ['head_to_head'],
@@ -163,9 +163,8 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
     configSchema: {
       rounds: 'number (1..5)',
       drawDurationSeconds: 'number (45..120)',
-      allowCustomWords: 'boolean',
     },
-    defaultConfig: { rounds: 2, drawDurationSeconds: 75, allowCustomWords: true },
+    defaultConfig: { rounds: 2, drawDurationSeconds: 75 },
     uiConfigFields: [
       {
         key: 'rounds',
@@ -188,12 +187,6 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
           { value: 75, labelVi: '75 giây (Chuẩn)' },
           { value: 90, labelVi: '90 giây (Thoải mái sáng tạo)' },
         ],
-      },
-      {
-        key: 'allowCustomWords',
-        labelVi: 'Cho phép người vẽ tự nhập từ khóa riêng',
-        kind: 'boolean',
-        defaultValue: true,
       },
     ],
   },

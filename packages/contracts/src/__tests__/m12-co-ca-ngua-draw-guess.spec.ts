@@ -5,6 +5,7 @@ import {
   CO_CA_NGUA_RING_COORDS,
   HOME_START_PROGRESS,
   TRACK_LEN,
+  VIETNAMESE_CA_DAO_HARD_WORDS,
   applyCoCaNguaAction,
   applyDrawAndGuessAction,
   classifyVietnameseGuess,
@@ -105,6 +106,8 @@ describe('M12 — Vẽ & Đoán Từ (unlimited words, hints, diacritic-free & c
     expect(classifyVietnameseGuess('con meo', 'con mèo')).toBe('exact');
     expect(classifyVietnameseGuess('con mo', 'con mèo')).toBe('close');
     expect(classifyVietnameseGuess('tra sua', 'uống trà sữa')).toBe('close');
+    expect(classifyVietnameseGuess('dan gay tai', 'đàn gảy tai trâu')).toBe('close');
+    expect(classifyVietnameseGuess('dan gay tai trau', 'đàn gảy tai trâu')).toBe('exact');
     expect(classifyVietnameseGuess('máy bay', 'con mèo')).toBe('miss');
 
     expect(computeMaxHintsForWord('gà')).toBe(0);
@@ -114,7 +117,7 @@ describe('M12 — Vẽ & Đoán Từ (unlimited words, hints, diacritic-free & c
     expect(formatMaskedWord('con mèo', [1, 4])).toBe('_ o _   m _ _');
   });
 
-  it('generates non-repeating Vietnamese word choices across 35 turns', () => {
+  it('generates non-repeating Vietnamese dictionary & Ca dao choices across 35 turns', () => {
     const used: string[] = [];
     for (let t = 0; t < 35; t += 1) {
       const choices = pickWordChoicesForTurn(`unlimited-seed:${t}`, used);
@@ -124,6 +127,8 @@ describe('M12 — Vẽ & Đoán Từ (unlimited words, hints, diacritic-free & c
       expect(choices[1].drawerMaxPoints).toBe(125);
       expect(choices[2].difficulty).toBe('hard');
       expect(choices[2].drawerMaxPoints).toBe(150);
+      expect(choices[2].category).toBe('Ca dao / Thành ngữ');
+      expect(VIETNAMESE_CA_DAO_HARD_WORDS.includes(choices[2].word)).toBe(true);
       for (const opt of choices) {
         const norm = normalizeVietnameseGuess(opt.word);
         expect(used.includes(norm)).toBe(false);
@@ -132,41 +137,54 @@ describe('M12 — Vẽ & Đoán Từ (unlimited words, hints, diacritic-free & c
     }
   });
 
-  it('awards 100/125/150 drawer points, speed-based guesser points, hides close guesses from public chat', () => {
+  it('rejects custom words, awards 100/125/150 drawer points, hides close guesses, and records turnHistory', () => {
     let state = createInitialDrawAndGuessState(3, 'dg-seed-1', {
       rounds: 1,
       drawDurationSeconds: 60,
-      allowCustomWords: true,
     });
 
     // Public projection hides wordChoices & secretWord
     const pubChoosing = projectDrawGuessPublicState(state);
     expect(pubChoosing.maskedWord).toBe('');
+    expect(pubChoosing.turnHistory).toEqual([]);
     expect(projectDrawGuessPrivateView(state, 1)?.wordChoices).toHaveLength(3);
     expect(projectDrawGuessPrivateView(state, 2)?.wordChoices).toBeUndefined();
 
-    // Drawer picks hard custom word (150đ)
+    // Custom words are strictly disallowed
+    const customAttempt = applyDrawAndGuessAction(
+      state,
+      1,
+      { type: 'choose_custom_word', word: 'tự nhập', difficulty: 'hard' },
+      1_000,
+    );
+    expect(customAttempt.ok).toBe(false);
+
+    // Drawer picks the Hard Ca dao / Thành ngữ option (150đ)
+    const hardWord = state.wordChoices[2].word;
+    const hardNorm = normalizeVietnameseGuess(hardWord);
     const startRes = applyDrawAndGuessAction(
       state,
       1,
-      { type: 'choose_custom_word', word: 'phi hành gia', difficulty: 'hard' },
+      { type: 'choose_word', choiceIndex: 2 },
       1_000,
     );
     expect(startRes.ok).toBe(true);
     if (!startRes.ok) return;
     state = startRes.nextState;
+    expect(state.wordCategory).toBe('Ca dao / Thành ngữ');
 
     // Player 2 sends a CLOSE guess -> NOT visible in publicChat, private notice only!
+    const closeGuess = hardNorm.slice(0, -1);
     const closeRes = applyDrawAndGuessAction(
       state,
       2,
-      { type: 'submit_guess', text: 'phi hanh' },
+      { type: 'submit_guess', text: closeGuess },
       5_000,
     );
     expect(closeRes.ok).toBe(true);
     if (!closeRes.ok) return;
     state = closeRes.nextState;
-    expect(state.publicChat.some((m) => m.text.includes('phi hanh'))).toBe(false);
+    expect(state.publicChat.some((m) => m.text.includes(closeGuess))).toBe(false);
     expect(projectDrawGuessPrivateView(state, 2)?.privateNotice?.kind).toBe('close');
     expect(projectDrawGuessPrivateView(state, 3)?.privateNotice).toBeNull();
 
@@ -174,7 +192,7 @@ describe('M12 — Vẽ & Đoán Từ (unlimited words, hints, diacritic-free & c
     const fastExact = applyDrawAndGuessAction(
       state,
       2,
-      { type: 'submit_guess', text: 'phi hanh gia' },
+      { type: 'submit_guess', text: hardNorm },
       6_000,
     );
     expect(fastExact.ok).toBe(true);
@@ -185,7 +203,7 @@ describe('M12 — Vẽ & Đoán Từ (unlimited words, hints, diacritic-free & c
     const slowExact = applyDrawAndGuessAction(
       state,
       3,
-      { type: 'submit_guess', text: 'phi hành gia' },
+      { type: 'submit_guess', text: hardWord },
       46_000,
     );
     expect(slowExact.ok).toBe(true);
@@ -196,5 +214,39 @@ describe('M12 — Vẽ & Đoán Từ (unlimited words, hints, diacritic-free & c
     expect(state.drawerAwardedPoints).toBe(150);
     expect(state.scores['1']).toBe(150);
     expect((state.scores['2'] ?? 0) > (state.scores['3'] ?? 0)).toBe(true);
+    expect(state.turnHistory).toHaveLength(1);
+    expect(state.turnHistory[0]?.word).toBe(hardWord);
+    expect(state.turnHistory[0]?.difficulty).toBe('hard');
+    expect(state.turnHistory[0]?.drawerPoints).toBe(150);
+    expect(state.turnHistory[0]?.pointsBySide['1']).toBe(150);
+    expect(state.turnHistory[0]?.pointsBySide['2']).toBe(state.scores['2']);
+    expect(state.turnHistory[0]?.pointsBySide['3']).toBe(state.scores['3']);
+
+    // Advance to turn 2, pick Easy, timeout with 0 guessers -> turnHistory logs 0đ for every side
+    const nextTurn = applyDrawAndGuessAction(state, 1, { type: 'advance_phase' }, 53_000);
+    expect(nextTurn.ok).toBe(true);
+    if (!nextTurn.ok) return;
+    state = nextTurn.nextState;
+    expect(state.phase).toBe('choosing_word');
+    expect(state.turnHistory).toHaveLength(1);
+
+    const easyStart = applyDrawAndGuessAction(
+      state,
+      state.drawerSide,
+      { type: 'choose_word', choiceIndex: 0 },
+      54_000,
+    );
+    expect(easyStart.ok).toBe(true);
+    if (!easyStart.ok) return;
+    const timeoutRes = applyDrawAndGuessAction(
+      easyStart.nextState,
+      easyStart.nextState.drawerSide,
+      { type: 'advance_phase' },
+      114_000,
+    );
+    expect(timeoutRes.ok).toBe(true);
+    if (!timeoutRes.ok) return;
+    expect(timeoutRes.nextState.turnHistory).toHaveLength(2);
+    expect(timeoutRes.nextState.turnHistory[1]?.pointsBySide).toEqual({ '1': 0, '2': 0, '3': 0 });
   });
 });

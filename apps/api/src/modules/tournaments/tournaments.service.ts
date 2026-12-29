@@ -1318,7 +1318,7 @@ export class TournamentsService implements OnModuleDestroy {
                   nextTurnDeadlineAt = new Date(Date.now() + drawSec * 1000);
                 }
               } else {
-                nextTurnDeadlineAt = new Date(Date.now() + 4_500);
+                nextTurnDeadlineAt = new Date(Date.now() + 7_000);
               }
             } else if (gameKey === 'co-ca-ngua' && nextPhase === 'choose_color') {
               nextTurnDeadlineAt = new Date(Date.now() + 15_000);
@@ -1428,6 +1428,16 @@ export class TournamentsService implements OnModuleDestroy {
                     ? `Cùng bàn: ${others.join(', ')}`
                     : null;
 
+              const dgScore =
+                gameKey === 'draw-and-guess'
+                  ? Number(
+                      (transition.nextState as { scores?: Readonly<Record<string, number>> })
+                        .scores?.[String(side.sideNo)] ?? 0,
+                    )
+                  : isWinner
+                    ? 1
+                    : 0;
+
               await this.recordAccountPlayHistoryInTx(tx, {
                 playerId: p.id,
                 authUserId: p.authUserId,
@@ -1441,7 +1451,7 @@ export class TournamentsService implements OnModuleDestroy {
                     ? 'Thắng ván đấu 🏆'
                     : 'Hoàn thành ván đấu',
                 isWin: isWinner,
-                scoreValue: isWinner ? 1 : 0,
+                scoreValue: dgScore,
                 opponentSummary,
               });
             }
@@ -2016,6 +2026,7 @@ export class TournamentsService implements OnModuleDestroy {
     const stage = await this.prismaService.db.tournamentStage.findUnique({
       where: { id: stageId },
       include: {
+        gameVersion: { include: { game: { select: { gameKey: true } } } },
         results: {
           orderBy: { rank: 'asc' },
           include: {
@@ -2088,6 +2099,7 @@ export class TournamentsService implements OnModuleDestroy {
     readonly playMode: 'head_to_head' | 'elimination' | 'score_attack';
     readonly advancementRule: unknown;
     readonly scoringRule: unknown;
+    readonly gameVersion?: { readonly game: { readonly gameKey: string } };
   }): Promise<
     {
       readonly rank: number;
@@ -2124,7 +2136,13 @@ export class TournamentsService implements OnModuleDestroy {
           },
         },
         matchSides: {
-          include: { match: true },
+          include: {
+            match: {
+              include: {
+                sessions: { take: 1, select: { authoritativeState: true } },
+              },
+            },
+          },
         },
       },
     });
@@ -2203,16 +2221,26 @@ export class TournamentsService implements OnModuleDestroy {
       }));
     }
 
-    // head_to_head ranking by highest round won + total match wins
+    // head_to_head ranking (draw-and-guess uses numeric points; others use wins + highest round)
+    const isDrawAndGuess = stage.gameVersion?.game.gameKey === 'draw-and-guess';
     const stats = participants.map((sp) => {
       let wins = 0;
       let highestRound = 0;
+      let drawGuessPoints = 0;
       for (const ms of sp.matchSides) {
         if (ms.match.roundNumber > highestRound) {
           highestRound = ms.match.roundNumber;
         }
         if (ms.isWinner) {
           wins += 1;
+        }
+        if (isDrawAndGuess) {
+          const authState = ms.match.sessions[0]?.authoritativeState as
+            { readonly scores?: Readonly<Record<string, number>> } | null | undefined;
+          const pts = Number(authState?.scores?.[String(ms.sideNo)] ?? 0);
+          if (Number.isFinite(pts)) {
+            drawGuessPoints += pts;
+          }
         }
       }
       return {
@@ -2222,10 +2250,14 @@ export class TournamentsService implements OnModuleDestroy {
         displayName: sp.tournamentParticipant.player.displayName,
         wins,
         highestRound,
+        drawGuessPoints,
       };
     });
 
     stats.sort((a, b) => {
+      if (isDrawAndGuess && b.drawGuessPoints !== a.drawGuessPoints) {
+        return b.drawGuessPoints - a.drawGuessPoints;
+      }
       if (b.wins !== a.wins) return b.wins - a.wins;
       if (b.highestRound !== a.highestRound) return b.highestRound - a.highestRound;
       return a.stageParticipantId.localeCompare(b.stageParticipantId);
@@ -2239,10 +2271,11 @@ export class TournamentsService implements OnModuleDestroy {
       tournamentParticipantId: s.tournamentParticipantId,
       playerId: s.playerId,
       displayName: s.displayName,
-      score: s.wins,
+      score: isDrawAndGuess ? s.drawGuessPoints : s.wins,
       elapsedMs: null,
       movesCount: null,
-      qualified: idx + 1 <= quota && s.wins > 0,
+      qualified:
+        idx + 1 <= quota && (isDrawAndGuess ? s.wins > 0 || s.drawGuessPoints > 0 : s.wins > 0),
       resultStatus: 'VALID',
     }));
   }

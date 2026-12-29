@@ -16,6 +16,11 @@ export const DRAW_GUESS_DIFFICULTY_LABELS_VI: Readonly<Record<DrawGuessDifficult
   hard: 'Khó',
 };
 
+export interface DrawGuessOnlineWordPools {
+  readonly nouns?: readonly string[];
+  readonly idioms?: readonly string[];
+}
+
 export interface DrawGuessWordOption {
   readonly word: string;
   readonly difficulty: DrawGuessDifficulty;
@@ -324,117 +329,130 @@ const MEDIUM_WORDS: readonly string[] = [
 ];
 
 const HARD_WORDS: readonly string[] = [
-  'đi lạc',
-  'ngủ gật',
-  'mất điện',
-  'kẹt xe',
-  'tắc đường',
-  'mưa rào',
-  'bão tuyết',
-  'động đất',
-  'sóng thần',
-  'nhật thực',
-  'nguyệt thực',
-  'sao băng',
-  'hố đen',
-  'người ngoài hành tinh',
-  'cỗ máy thời gian',
-  'tàng hình',
-  'đọc suy nghĩ',
-  'bay lượn',
-  'bóng ma',
-  'ma cà rồng',
-  'xác ướp',
-  'nàng tiên cá',
-  'rồng phun lửa',
-  'phượng hoàng',
-  'kỳ lân',
-  'đèn thần',
-  'thảm bay',
-  'nhà ma',
-  'trốn tìm',
-  'kéo co',
-  'đánh đu',
-  'nhảy dù',
-  'lướt sóng',
-  'trượt patin',
-  'đi cắm trại',
-  'nướng thịt',
-  'chụp tự sướng',
-  'hát karaoke',
-  'gọi đồ ăn',
-  'shipper giao hàng',
-  'rớt mạng',
-  'hết pin',
-  'quên mật khẩu',
-  'ngáp ngủ',
-  'hắt xì',
-  'chảy nước mắt',
-  'tim đập nhanh',
-  'giận dỗi',
-  'đau bụng',
-  'đau răng',
-  'cảm cúm',
-  'nói dối',
-  'nghe lén',
-  'mơ mộng',
-  'thức khuya',
-  'làm biếng',
-  'thăng chức',
-  'trúng số',
-  'phá sản',
-  'sinh nhật',
-  'đám cưới',
-  'tốt nghiệp',
-  'chúc tết',
-  'múa lân',
-  'thả đèn trời',
-  'đốt pháo hoa',
-  'bắt bướm',
-  'trồng cây',
-  'tưới hoa',
-  'nuôi mèo',
-  'dắt chó dạo',
-  'cho cá ăn',
-  'đạp vịt',
-  'đi cáp treo',
-  'thám hiểm hang',
-  'đào kho báu',
-  'bản đồ kho báu',
-  'nhà tù',
-  'phòng thí nghiệm',
-  'trạm vũ trụ',
-  'vệ tinh',
-  'tên lửa đẩy',
-  'đĩa bay',
-  'bình chữa cháy',
-  'áo chống đạn',
-  'mặt nạ phòng độc',
-  'thang cuốn',
-  'cửa tự động',
-  'camera giấu kín',
-  'chốt đơn',
-  'câu cá mập',
-  'vớt bóng',
-  'bắt cóc',
-  'truy nã',
-  'phá án',
-  'cái bóng',
-  'phản chiếu',
-  'mê cung',
-  'lưỡi câu',
-  'chiếc boomerang',
-  'cái bẫy chuột',
-  'đồng hồ cát',
-  'lò xo',
-  'dây kéo',
-  'cầu thang xoắn',
-  'con lắc',
-  'giờ cao điểm',
-  'đặc sản',
-  'bầu cử',
-  'cắt tóc',
+  'đàn gảy tai trâu',
+  'nước đổ đầu vịt',
+  'ếch ngồi đáy giếng',
+  'bắt cá hai tay',
+  'ăn quả nhớ kẻ trồng cây',
+  'mò kim đáy biển',
+  'vẽ rắn thêm chân',
+  'đầu voi đuôi chuột',
+  'cháy nhà ra mặt chuột',
+  'treo đầu dê bán thịt chó',
+  'ném đá giấu tay',
+  'thầy bói xem voi',
+  'nước đến chân mới nhảy',
+  'lên voi xuống chó',
+  'vịt hóa thiên nga',
+  'gậy ông đập lưng ông',
+  'đẽo cày giữa đường',
+  'thùng rỗng kêu to',
+  'đổ dầu vào lửa',
+  'ăn cháo đá bát',
+  'cá chậu chim lồng',
+  'cành vàng lá ngọc',
+  'câm như hến',
+  'đứng núi này trông núi nọ',
+  'như cá gặp nước',
+  'chậm như rùa',
+  'nhanh như chớp',
+  'khỏe như trâu',
+  'nhát như thỏ đế',
+  'đắt như tôm tươi',
+  'nhẹ như lông hồng',
+  'nặng như chì',
+  'rẻ như bèo',
+  'đen như cột nhà cháy',
+  'trắng như tuyết',
+  'đỏ như gấc',
+  'vàng như nghệ',
+  'ngọt như mía lùi',
+  'đắng như bồ hòn',
+  'chua như giấm',
+  'lạnh như tiền',
+  'nóng như lửa',
+  'mắt tròn mắt dẹt',
+  'tay làm hàm nhai',
+  'uống nước nhớ nguồn',
+  'lá lành đùm lá rách',
+  'một cây làm chẳng nên non',
+  'có công mài sắt có ngày nên kim',
+  'gần mực thì đen gần đèn thì sáng',
+  'chó cắn áo rách',
+  'mèo mù vớ cá rán',
+  'cưỡi ngựa xem hoa',
+  'chở củi về rừng',
+  'dã tràng xe cát',
+  'há miệng chờ sung',
+  'kiến tha lâu cũng đầy tổ',
+  'chim sa cá lặn',
+  'cá nằm trên thớt',
+  'trâu buộc ghét trâu ăn',
+  'ngựa non háu đá',
+  'một con ngựa đau cả tàu bỏ cỏ',
+  'cháy thành vạ lây',
+  'giậu đổ bìm leo',
+  'tiền mất tật mang',
+  'mất bò mới lo làm chuồng',
+  'tránh vỏ dưa gặp vỏ dừa',
+  'lửa thử vàng gian nan thử sức',
+  'đi một ngày đàng học một sàng khôn',
+  'tốt gỗ hơn tốt nước sơn',
+  'cái nết đánh chết cái đẹp',
+  'bán anh em xa mua láng giềng gần',
+  'học thầy không tày học bạn',
+  'không thầy đố mày làm nên',
+  'nhất nước nhì phân tam cần tứ giống',
+  'chuồn chuồn bay thấp thì mưa',
+  'đêm tháng năm chưa nằm đã sáng',
+  'cá lớn nuốt cá bé',
+  'cõng rắn cắn gà nhà',
+  'nuôi ong tay áo',
+  'rút dây động rừng',
+  'nhìn mặt bắt hình dong',
+  'già néo đứt dây',
+  'tham thì thâm',
+  'dục tốc bất đạt',
+  'vỏ quýt dày có móng tay nhọn',
+  'máu chảy ruột mềm',
+  'môi hở răng lạnh',
+  'chị ngã em nâng',
+  'con nhà tông không giống lông cũng giống cánh',
+  'cha truyền con nối',
+  'đồng cam cộng khổ',
+  'bốn biển một nhà',
+  'đèn nhà ai nấy rạng',
+  'ăn chắc mặc bền',
+  'cơm áo gạo tiền',
+  'ăn cơm trước kẻng',
+  'qua cầu rút ván',
+  'vắt chanh bỏ vỏ',
+  'chỉ tay năm ngón',
+  'múa rìu qua mắt thợ',
+  'góp gió thành bão',
+  'tích tiểu thành đại',
+  'nước chảy đá mòn',
+  'mưa dầm thấm lâu',
+  'rừng vàng biển bạc',
+  'non xanh nước biếc',
+  'lên thác xuống ghềnh',
+  'chân cứng đá mềm',
+  'một mũi tên trúng hai đích',
+  'một công đôi việc',
+  'đánh trống bỏ dùi',
+  'vừa ăn cướp vừa la làng',
+  'mật ngọt chết ruồi',
+  'cẩn tắc vô áy náy',
+  'người đẹp vì lụa lúa tốt vì phân',
+  'đói cho sạch rách cho thơm',
+  'giấy rách phải giữ lấy lề',
+  'thuốc đắng dã tật',
+  'sự thật mất lòng',
+  'ăn vóc học hay',
+  'lời nói chẳng mất tiền mua',
 ];
+
+export const VIETNAMESE_CA_DAO_HARD_WORDS: readonly string[] = HARD_WORDS;
 
 // Combinatorial pools for effectively unlimited (>20,000) unique Vietnamese phrases
 const PROC_SUBJECTS: readonly string[] = [
@@ -646,7 +664,11 @@ export function classifyVietnameseGuess(
         matchedTokens += 1;
       }
     }
-    if (matchedTokens >= Math.max(1, secretTokens.length - 1)) {
+    const minMatched =
+      secretTokens.length >= 4
+        ? Math.ceil(secretTokens.length * 0.6)
+        : Math.max(1, secretTokens.length - 1);
+    if (matchedTokens >= minMatched) {
       return 'close';
     }
   }
@@ -729,38 +751,52 @@ function pickFromPool(
   rng: () => number,
   difficulty: DrawGuessDifficulty,
   curatedPool: readonly string[],
-  externalOnlineWords: readonly string[],
+  onlineCandidatesRaw: readonly string[],
   usedSet: Set<string>,
 ): DrawGuessWordOption {
-  const externalCandidates = externalOnlineWords.filter((w) => {
-    const n = normalizeVietnameseGuess(w);
-    return n.length >= 3 && n.length <= 28 && !usedSet.has(n);
+  const onlineCandidates = onlineCandidatesRaw.filter((w) => {
+    const clean = w.trim().replace(/\s+/g, ' ');
+    const n = normalizeVietnameseGuess(clean);
+    if (!n || usedSet.has(n)) return false;
+    if (difficulty === 'easy') {
+      const parts = clean.split(' ');
+      return parts.length === 2 && clean.length >= 4 && clean.length <= 14;
+    }
+    if (difficulty === 'medium') {
+      return clean.length >= 4 && clean.length <= 22;
+    }
+    return clean.length >= 8 && clean.length <= 36;
   });
 
-  // Mix live online words (~35% when available), curated bank (~45%), and procedural combos (~20%)
-  const roll = rng();
-  let chosenWord: string | null = null;
-  let category = 'Từ vựng phổ biến';
+  const curatedCandidates = curatedPool.filter((w) => !usedSet.has(normalizeVietnameseGuess(w)));
 
-  if (externalCandidates.length > 0 && roll < 0.35 && difficulty !== 'easy') {
-    chosenWord = externalCandidates[Math.floor(rng() * externalCandidates.length)]!;
-    category = 'Từ mới online';
-  } else if (roll < 0.8) {
-    const availableCurated = curatedPool.filter((w) => !usedSet.has(normalizeVietnameseGuess(w)));
-    if (availableCurated.length > 0) {
-      chosenWord = availableCurated[Math.floor(rng() * availableCurated.length)]!;
-      category =
-        difficulty === 'easy'
-          ? 'Từ cơ bản'
-          : difficulty === 'medium'
-            ? 'Thử thách vừa'
-            : 'Ý tưởng khó';
-    }
+  const curatedCategory =
+    difficulty === 'easy'
+      ? 'Từ điển · Cơ bản'
+      : difficulty === 'medium'
+        ? 'Từ điển · Trung bình'
+        : 'Ca dao / Thành ngữ';
+  const onlineCategory = difficulty === 'hard' ? 'Ca dao · Từ điển Online' : 'Từ điển Online';
+  const onlineChance = difficulty === 'easy' ? 0.3 : difficulty === 'medium' ? 0.4 : 0.35;
+
+  let chosenWord: string | null = null;
+  let category = curatedCategory;
+
+  const roll = rng();
+  if (onlineCandidates.length > 0 && roll < onlineChance) {
+    chosenWord = onlineCandidates[Math.floor(rng() * onlineCandidates.length)]!;
+    category = onlineCategory;
+  } else if (curatedCandidates.length > 0) {
+    chosenWord = curatedCandidates[Math.floor(rng() * curatedCandidates.length)]!;
+    category = curatedCategory;
+  } else if (onlineCandidates.length > 0) {
+    chosenWord = onlineCandidates[Math.floor(rng() * onlineCandidates.length)]!;
+    category = onlineCategory;
   }
 
   if (!chosenWord) {
     chosenWord = generateProceduralWord(rng, difficulty, usedSet);
-    category = 'Từ sáng tạo vô hạn';
+    category = difficulty === 'hard' ? 'Ca dao · Mở rộng' : 'Từ điển · Mở rộng';
   }
 
   usedSet.add(normalizeVietnameseGuess(chosenWord));
@@ -775,13 +811,15 @@ function pickFromPool(
 export function pickWordChoicesForTurn(
   seed: string,
   usedNormalizedWords: readonly string[],
-  externalOnlineWords: readonly string[] = [],
+  onlinePools: DrawGuessOnlineWordPools = {},
 ): readonly [DrawGuessWordOption, DrawGuessWordOption, DrawGuessWordOption] {
   const rng = createMulberry32(seed);
   const usedSet = new Set(usedNormalizedWords.map((w) => normalizeVietnameseGuess(w)));
+  const nouns = onlinePools.nouns ?? [];
+  const idioms = onlinePools.idioms ?? [];
 
-  const easy = pickFromPool(rng, 'easy', EASY_WORDS, externalOnlineWords, usedSet);
-  const medium = pickFromPool(rng, 'medium', MEDIUM_WORDS, externalOnlineWords, usedSet);
-  const hard = pickFromPool(rng, 'hard', HARD_WORDS, externalOnlineWords, usedSet);
+  const easy = pickFromPool(rng, 'easy', EASY_WORDS, nouns, usedSet);
+  const medium = pickFromPool(rng, 'medium', MEDIUM_WORDS, nouns, usedSet);
+  const hard = pickFromPool(rng, 'hard', HARD_WORDS, idioms, usedSet);
   return [easy, medium, hard];
 }
