@@ -1,18 +1,17 @@
 'use client';
 
 import { FlappyBirdConfigSchema, getFlappyPipeCenterY } from '@thanhgaming/contracts';
-import { AlertCircle, Loader2, RotateCcw, Trophy } from 'lucide-react';
+import { Trophy } from 'lucide-react';
+import { AttemptFeedback, type AttemptFeedbackProps } from './attempt-feedback';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { computeServerRemainingMs } from '@/lib/server-clock';
+import { useScoreDeadline } from './use-score-deadline';
+import { BIRD_X, BIRD_RADIUS, PIPE_WIDTH, touchesPipe, clearedPipe } from './flight';
 import { playBoomSound, playComboSound, playMoveSound } from '@/lib/sound-effects';
 
-interface FlappyBirdCanvasProps {
+interface FlappyBirdCanvasProps extends AttemptFeedbackProps {
   readonly publicSeed: string;
   readonly config: Record<string, unknown>;
   readonly deadlineAt?: string | null;
-  readonly isSubmitting: boolean;
-  readonly submitError?: string | null;
-  readonly onRetrySubmit?: () => void;
   readonly onFinishRun: (submission: {
     score: number;
     flaps: number;
@@ -22,9 +21,6 @@ interface FlappyBirdCanvasProps {
 
 const CANVAS_W = 360;
 const CANVAS_H = 420;
-const BIRD_X = 76;
-const BIRD_RADIUS = 13;
-const PIPE_WIDTH = 52;
 const PIPE_SPACING = 195;
 
 function drawScene(
@@ -46,7 +42,30 @@ function drawScene(
     ctx.fillRect((i * 53) % CANVAS_W, (i * 37) % 190, 2, 2);
   }
 
-  // Shaded pipes with lip caps
+  ctx.fillStyle = '#ffefba';
+  ctx.beginPath();
+  ctx.arc(286, 68, 25, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#283765';
+  ctx.beginPath();
+  ctx.moveTo(0, 343);
+  ctx.lineTo(76, 256);
+  ctx.lineTo(170, 350);
+  ctx.lineTo(253, 270);
+  ctx.lineTo(360, 331);
+  ctx.lineTo(360, 405);
+  ctx.lineTo(0, 405);
+  ctx.fill();
+  ctx.fillStyle = '#172345';
+  ctx.beginPath();
+  ctx.moveTo(0, 360);
+  ctx.quadraticCurveTo(135, 280, 262, 370);
+  ctx.lineTo(360, 317);
+  ctx.lineTo(360, 405);
+  ctx.lineTo(0, 405);
+  ctx.fill();
+
+  // Keep the visible lips inside the collision bounds.
   for (const pipe of pipes) {
     const topH = Math.max(0, pipe.centerY - halfGap);
     const bottomY = pipe.centerY + halfGap;
@@ -61,9 +80,9 @@ function drawScene(
 
     ctx.fillStyle = '#10b981';
     if (topH > 12) {
-      ctx.fillRect(pipe.x - 4, topH - 12, PIPE_WIDTH + 8, 12);
+      ctx.fillRect(pipe.x, topH - 12, PIPE_WIDTH, 12);
     }
-    ctx.fillRect(pipe.x - 4, bottomY, PIPE_WIDTH + 8, 12);
+    ctx.fillRect(pipe.x, bottomY, PIPE_WIDTH, 12);
   }
 
   // Ground strip
@@ -114,15 +133,15 @@ function drawScene(
   ctx.restore();
 
   if (showReadyOverlay) {
-    ctx.fillStyle = 'rgba(9, 13, 22, 0.62)';
+    ctx.fillStyle = 'rgba(9, 13, 22, 0.40)';
     ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 16px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('Chạm màn hình hoặc bấm Phím Cách', CANVAS_W / 2, CANVAS_H / 2 - 8);
+    ctx.fillText('Chạm để cất cánh', CANVAS_W / 2, CANVAS_H / 2 - 55);
     ctx.fillStyle = '#a5b4fc';
     ctx.font = '13px sans-serif';
-    ctx.fillText('để bắt đầu vỗ cánh vượt ống!', CANVAS_W / 2, CANVAS_H / 2 + 18);
+    ctx.fillText('Hoặc nhấn phím cách · Mỗi cặp ống +1', CANVAS_W / 2, CANVAS_H / 2 - 30);
   }
 }
 
@@ -140,15 +159,10 @@ export const FlappyBirdCanvas = memo(function FlappyBirdCanvas({
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
   const skyGradRef = useRef<CanvasGradient | string>('#0b1530');
   const onFinishRunRef = useRef(onFinishRun);
-  const deadlineAtRef = useRef(deadlineAt ?? null);
 
   useEffect(() => {
     onFinishRunRef.current = onFinishRun;
   }, [onFinishRun]);
-
-  useEffect(() => {
-    deadlineAtRef.current = deadlineAt ?? null;
-  }, [deadlineAt]);
 
   const [liveScore, setLiveScore] = useState(0);
   const [runPhase, setRunPhase] = useState<'ready' | 'playing' | 'crashed'>('ready');
@@ -201,11 +215,20 @@ export const FlappyBirdCanvas = memo(function FlappyBirdCanvas({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat) return;
+      if (
+        e.repeat ||
+        e.defaultPrevented ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        phaseRef.current === 'crashed'
+      )
+        return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
-        (target.tagName === 'INPUT' ||
+        (target.closest('button, summary, a') ||
+          target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable)
@@ -235,28 +258,25 @@ export const FlappyBirdCanvas = memo(function FlappyBirdCanvas({
 
     const sky = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
     sky.addColorStop(0, '#0b1530');
-    sky.addColorStop(0.7, '#122449');
-    sky.addColorStop(1, '#182f5c');
+    sky.addColorStop(0.5, '#5645a2');
+    sky.addColorStop(0.85, '#fd9487');
     skyGradRef.current = sky;
   }, []);
 
-  // Auto-submit score 0 right before deadline if player never flapped in 'ready' phase
-  useEffect(() => {
-    if (!deadlineAt || runPhase !== 'ready') return;
-    const timer = window.setInterval(() => {
-      if (phaseRef.current !== 'ready') {
-        window.clearInterval(timer);
-        return;
-      }
-      if (computeServerRemainingMs(deadlineAt) <= 300) {
-        window.clearInterval(timer);
-        phaseRef.current = 'crashed';
-        setRunPhase('crashed');
-        onFinishRunRef.current({ score: 0, flaps: 0, clientDurationMs: 200 });
-      }
-    }, 250);
-    return () => window.clearInterval(timer);
-  }, [deadlineAt, runPhase]);
+  const finishRunNow = useCallback((crash: boolean) => {
+    if (phaseRef.current === 'crashed') return;
+    const st = engineRef.current;
+    const duration = st.startedAtMs ? performance.now() - st.startedAtMs : 0;
+    phaseRef.current = 'crashed';
+    if (crash) playBoomSound();
+    setRunPhase('crashed');
+    onFinishRunRef.current({
+      score: st.score,
+      flaps: st.flaps,
+      clientDurationMs: Math.max(150, Math.round(duration)),
+    });
+  }, []);
+  useScoreDeadline(runPhase === 'crashed' ? null : deadlineAt, () => finishRunNow(false));
 
   useEffect(() => {
     const ctx = ctxRef.current;
@@ -281,29 +301,8 @@ export const FlappyBirdCanvas = memo(function FlappyBirdCanvas({
     let rafId = 0;
     let lastTime = performance.now();
 
-    const finishRunNow = (playCrashSfx: boolean) => {
-      if (phaseRef.current === 'crashed') return;
-      const st = engineRef.current;
-      const durationMs = Math.max(150, Math.round(performance.now() - st.startedAtMs));
-      phaseRef.current = 'crashed';
-      if (playCrashSfx) {
-        playBoomSound();
-      }
-      setRunPhase('crashed');
-      onFinishRunRef.current({
-        score: st.score,
-        flaps: st.flaps,
-        clientDurationMs: durationMs,
-      });
-    };
-
     const renderLoop = (now: number) => {
-      // Auto-submit live score right before stage deadline hits 00:00
-      if (deadlineAtRef.current && computeServerRemainingMs(deadlineAtRef.current) <= 300) {
-        finishRunNow(false);
-        return;
-      }
-
+      if (phaseRef.current !== 'playing') return;
       const dt = Math.max(0, Math.min(2.0, (now - lastTime) / 16.667));
       lastTime = now;
       const st = engineRef.current;
@@ -313,7 +312,7 @@ export const FlappyBirdCanvas = memo(function FlappyBirdCanvas({
 
       for (const pipe of st.pipes) {
         pipe.x -= parsedCfg.pipeSpeed * dt;
-        if (!pipe.passed && pipe.x + PIPE_WIDTH < BIRD_X) {
+        if (!pipe.passed && clearedPipe(pipe.x)) {
           pipe.passed = true;
           st.score += 1;
           setLiveScore(st.score);
@@ -341,15 +340,9 @@ export const FlappyBirdCanvas = memo(function FlappyBirdCanvas({
         crashedNow = true;
       } else {
         for (const pipe of st.pipes) {
-          const withinX =
-            BIRD_X + BIRD_RADIUS > pipe.x && BIRD_X - BIRD_RADIUS < pipe.x + PIPE_WIDTH;
-          if (withinX) {
-            const hitTop = st.birdY - BIRD_RADIUS < pipe.centerY - halfGap;
-            const hitBottom = st.birdY + BIRD_RADIUS > pipe.centerY + halfGap;
-            if (hitTop || hitBottom) {
-              crashedNow = true;
-              break;
-            }
+          if (touchesPipe(pipe.x, pipe.centerY, halfGap, st.birdY)) {
+            crashedNow = true;
+            break;
           }
         }
       }
@@ -366,10 +359,10 @@ export const FlappyBirdCanvas = memo(function FlappyBirdCanvas({
 
     rafId = requestAnimationFrame(renderLoop);
     return () => cancelAnimationFrame(rafId);
-  }, [parsedCfg.pipeGap, parsedCfg.pipeSpeed, publicSeed, runPhase]);
+  }, [parsedCfg.pipeGap, parsedCfg.pipeSpeed, publicSeed, runPhase, finishRunNow]);
 
   return (
-    <div className="mx-auto max-w-[390px] space-y-3 rounded-2xl border border-slate-800 bg-slate-950/80 p-4 text-center">
+    <div className="mx-auto max-w-[min(390px,62svh)] space-y-3 rounded-2xl border border-slate-800 bg-slate-950/80 p-4 text-center">
       <div className="flex items-center justify-between px-1 text-sm">
         <span className="font-semibold text-slate-300">Điểm lượt này</span>
         <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-3 py-0.5 text-base font-extrabold text-amber-300">
@@ -380,44 +373,25 @@ export const FlappyBirdCanvas = memo(function FlappyBirdCanvas({
 
       <canvas
         ref={canvasRef}
+        tabIndex={0}
+        aria-label="Chạm hoặc nhấn phím cách để vỗ cánh"
         style={{ width: '100%', maxWidth: CANVAS_W, aspectRatio: `${CANVAS_W}/${CANVAS_H}` }}
         onPointerDown={(e) => {
+          if (!e.isPrimary || e.button !== 0) return;
           e.preventDefault();
+          e.currentTarget.focus({ preventScroll: true });
           triggerFlap();
         }}
         className="mx-auto w-full cursor-pointer touch-none select-none rounded-xl border border-slate-800"
       />
 
-      {runPhase === 'crashed' &&
-        (isSubmitting ? (
-          <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/15 p-3 text-xs font-semibold text-indigo-200">
-            <span className="inline-flex items-center gap-2">
-              <Loader2 className="h-4 w-4 animate-spin" />
-              Đang ghi nhận {liveScore} điểm lên bảng xếp hạng...
-            </span>
-          </div>
-        ) : submitError ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/15 p-3 text-xs font-bold text-rose-200">
-            <span className="inline-flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
-              {submitError}
-            </span>
-            {onRetrySubmit && (
-              <button
-                type="button"
-                onClick={onRetrySubmit}
-                className="inline-flex items-center gap-1 rounded-lg bg-rose-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-400"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Thử gửi lại
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/15 p-3 text-xs font-semibold text-emerald-200">
-            Đã ghi nhận {liveScore} điểm cho lượt bay này!
-          </div>
-        ))}
+      {runPhase === 'crashed' && (
+        <AttemptFeedback
+          isSubmitting={isSubmitting}
+          submitError={submitError}
+          onRetrySubmit={onRetrySubmit}
+        />
+      )}
     </div>
   );
 });

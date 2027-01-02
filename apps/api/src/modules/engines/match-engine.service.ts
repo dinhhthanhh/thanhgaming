@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import { HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
+import { HttpStatus, Injectable } from '@nestjs/common';
 import {
   CO_CA_NGUA_COLORS,
   type CaroPublicState,
@@ -34,7 +34,6 @@ import {
   toRingIndex,
 } from '@thanhgaming/contracts';
 import { DomainException } from '../../common/errors/domain.exception.js';
-import { DrawWordService } from './draw-word.service.js';
 
 export interface BracketPairing<TParticipant> {
   readonly matchNumber: number;
@@ -232,10 +231,6 @@ function chooseBestCoCaNguaAction(
 
 @Injectable()
 export class MatchEngineService {
-  constructor(
-    @Optional() @Inject(DrawWordService) private readonly drawWordService?: DrawWordService,
-  ) {}
-
   createInitialState(
     gameKey: string,
     gameConfig: unknown,
@@ -256,13 +251,10 @@ export class MatchEngineService {
       >;
     }
     if (gameKey === 'draw-and-guess') {
-      const onlinePools = this.drawWordService?.getCachedWordPools() ?? {};
-      return createInitialDrawAndGuessState(
-        playerCount,
-        seed,
-        gameConfig,
-        onlinePools,
-      ) as unknown as Record<string, unknown>;
+      return createInitialDrawAndGuessState(playerCount, seed, gameConfig) as unknown as Record<
+        string,
+        unknown
+      >;
     }
     if (gameKey === 'caro') {
       return createInitialCaroState(gameConfig) as unknown as Record<string, unknown>;
@@ -432,7 +424,9 @@ export class MatchEngineService {
     readonly winnerSideNo: number | null;
   } {
     const isConcurrentGuess =
-      params.gameKey === 'draw-and-guess' && params.action['type'] === 'submit_guess';
+      params.gameKey === 'draw-and-guess' &&
+      params.action['type'] === 'submit_guess' &&
+      params.expectedStateVersion <= params.currentStateVersion;
     if (!isConcurrentGuess && params.expectedStateVersion !== params.currentStateVersion) {
       throw new DomainException(
         'MATCH_STATE_VERSION_CONFLICT',
@@ -594,13 +588,11 @@ export class MatchEngineService {
           HttpStatus.FORBIDDEN,
         );
       }
-      const onlinePools = this.drawWordService?.getCachedWordPools() ?? {};
       const transition = applyDrawAndGuessAction(
         state,
         params.actorSideNo,
         params.action,
         params.nowMs ?? Date.now(),
-        onlinePools,
       );
       if (!transition.ok) {
         throw new DomainException(

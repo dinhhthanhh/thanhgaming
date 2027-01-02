@@ -9,32 +9,44 @@ import {
   hasAnyValidPikachuPair,
   reshufflePikachuRemaining,
 } from '@thanhgaming/contracts';
-import { AlertCircle, CheckCircle2, Lightbulb, Loader2, RotateCcw, Shuffle } from 'lucide-react';
+import {
+  Lightbulb,
+  Shuffle,
+  Zap,
+  Flame,
+  Gem,
+  Star,
+  Clover,
+  Apple,
+  Music,
+  Rocket,
+  Crown,
+  PawPrint,
+  Fish,
+  Rainbow,
+} from 'lucide-react';
+import { AttemptFeedback, type AttemptFeedbackProps } from './attempt-feedback';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { playComboSound, playMoveSound } from '@/lib/sound-effects';
 
 const PIKACHU_ICONS = [
-  '',
-  '⚡',
-  '🔥',
-  '💎',
-  '⭐',
-  '🍀',
-  '🍎',
-  '🎵',
-  '🚀',
-  '👑',
-  '🦊',
-  '🐳',
-  '🌈',
+  [Zap, 'Tia chớp', 'text-yellow-300'],
+  [Flame, 'Lửa', 'text-orange-400'],
+  [Gem, 'Kim cương', 'text-sky-300'],
+  [Star, 'Ngôi sao', 'text-amber-300'],
+  [Clover, 'Cỏ bốn lá', 'text-green-400'],
+  [Apple, 'Táo', 'text-rose-400'],
+  [Music, 'Nốt nhạc', 'text-violet-300'],
+  [Rocket, 'Tên lửa', 'text-cyan-300'],
+  [Crown, 'Vương miện', 'text-pink-400'],
+  [PawPrint, 'Dấu chân', 'text-orange-300'],
+  [Fish, 'Cá', 'text-teal-300'],
+  [Rainbow, 'Cầu vồng', 'text-fuchsia-300'],
 ] as const;
 
-interface PikachuGameProps {
+interface PikachuGameProps extends AttemptFeedbackProps {
   readonly seed: string;
   readonly config: Record<string, unknown>;
-  readonly isSubmitting: boolean;
-  readonly submitError?: string | null;
-  readonly onRetrySubmit?: () => void;
   readonly onComplete: (submission: { steps: PikachuStep[] }) => void;
 }
 
@@ -77,14 +89,22 @@ export const PikachuGame = memo(function PikachuGame({
       window.clearTimeout(autoShuffleTimerRef.current);
       autoShuffleTimerRef.current = null;
     }
+    if (hintTimerRef.current !== null) window.clearTimeout(hintTimerRef.current);
     const nextIdx = shuffleCount + 1;
     const nextCells = reshufflePikachuRemaining(cells, seed, nextIdx);
     setCells(nextCells);
+    setActivePath(null);
     setShuffleCount(nextIdx);
     setSteps((prev) => [...prev, { type: 'shuffle' }]);
     setSelected(null);
     setHintPair(null);
-    setHintMsg('Đã đảo vị trí các hình còn lại!');
+    setHintMsg(
+      hasAnyValidPikachuPair(nextCells, initialBoard.rows, initialBoard.cols)
+        ? 'Đã đảo hình. Hãy tìm cặp mới!'
+        : nextIdx >= 20
+          ? 'Hết lượt đảo và không còn đường nối.'
+          : 'Chưa có cặp nào. Hãy đảo lại.',
+    );
     playMoveSound();
   };
 
@@ -92,13 +112,19 @@ export const PikachuGame = memo(function PikachuGame({
     if (cleared || isSubmitting || isAutoShuffling) return;
     const pair = findFirstValidPikachuPair(cells, initialBoard.rows, initialBoard.cols);
     if (pair) {
+      setSelected(null);
       setHintPair(pair);
-      setHintMsg('Gợi ý: thử nối 2 ô đang phát sáng xanh ngọc nhé!');
+      setHintMsg('Nối hai ô viền xanh nhé!');
       if (hintTimerRef.current !== null) window.clearTimeout(hintTimerRef.current);
-      hintTimerRef.current = window.setTimeout(() => setHintPair(null), 1_800);
+      hintTimerRef.current = window.setTimeout(() => {
+        setHintPair(null);
+        setHintMsg(null);
+      }, 2500);
       return;
     }
-    setHintMsg('Không còn cặp nối trực tiếp — bấm "Đảo hình" nhé!');
+    setHintMsg(
+      shuffleCount >= 20 ? 'Hết lượt đảo và không còn đường nối.' : 'Không còn cặp. Hãy đảo hình.',
+    );
   };
 
   const handleCellClick = (r: number, c: number) => {
@@ -106,6 +132,7 @@ export const PikachuGame = memo(function PikachuGame({
     const val = cells[r * initialBoard.cols + c] ?? 0;
     if (val === 0) return;
 
+    if (hintTimerRef.current !== null) window.clearTimeout(hintTimerRef.current);
     setHintMsg(null);
     const isClickingFirstHinted =
       hintPair !== null &&
@@ -128,6 +155,11 @@ export const PikachuGame = memo(function PikachuGame({
 
     const path = findPikachuPath(cells, initialBoard.rows, initialBoard.cols, selected, { r, c });
     if (!path) {
+      setHintMsg(
+        val === cells[selected.r * initialBoard.cols + selected.c]
+          ? 'Đường nối bị chặn. Thử một cặp khác nhé.'
+          : 'Hai hình khác nhau. Hãy ghép với ô vừa chọn.',
+      );
       setSelected({ r, c });
       playMoveSound();
       return;
@@ -160,7 +192,7 @@ export const PikachuGame = memo(function PikachuGame({
     if (!hasAnyValidPikachuPair(nextCells, initialBoard.rows, initialBoard.cols)) {
       if (shuffleCount < 20) {
         setIsAutoShuffling(true);
-        setHintMsg('Hết cặp nối — đang tự động đảo hình mượt mà!');
+        setHintMsg('Hết đường nối, đang đảo hình…');
         if (autoShuffleTimerRef.current !== null) window.clearTimeout(autoShuffleTimerRef.current);
         const startShuffleCount = shuffleCount;
         const rows = initialBoard.rows;
@@ -207,7 +239,7 @@ export const PikachuGame = memo(function PikachuGame({
   }, [activePath, initialBoard.cols, initialBoard.rows]);
 
   return (
-    <div className="mx-auto max-w-lg space-y-4 rounded-2xl border border-slate-800 bg-slate-950/80 p-4 sm:p-5">
+    <div className="mx-auto max-w-lg space-y-2 rounded-2xl bg-slate-950/80 p-1.5 sm:p-4">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="font-semibold text-slate-300">
           Còn lại: <strong className="text-emerald-300">{remainingTiles / 2} cặp hình</strong>
@@ -219,7 +251,7 @@ export const PikachuGame = memo(function PikachuGame({
               type="button"
               onClick={handleFindHint}
               disabled={isSubmitting || isAutoShuffling}
-              className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
+              className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
             >
               <Lightbulb className="h-3.5 w-3.5" />
               Gợi ý
@@ -228,7 +260,7 @@ export const PikachuGame = memo(function PikachuGame({
               type="button"
               onClick={handleShuffle}
               disabled={shuffleCount >= 20 || isSubmitting || isAutoShuffling}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 font-semibold text-indigo-200 transition hover:bg-indigo-500/25 disabled:opacity-50"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 font-semibold text-indigo-200 transition hover:bg-indigo-500/25 disabled:opacity-50"
             >
               <Shuffle className="h-3.5 w-3.5" />
               Đảo hình ({20 - shuffleCount})
@@ -237,26 +269,16 @@ export const PikachuGame = memo(function PikachuGame({
         )}
       </div>
 
-      <p className="text-xs text-slate-400">
-        Chọn 2 hình giống nhau có thể nối với nhau bằng tối đa 2 góc rẽ (được đi vòng ra sát mép
-        ngoài bàn chơi).
+      <p
+        role="status"
+        className={`min-h-9 text-center text-sm ${hintPair ? 'text-cyan-200' : hintMsg ? 'text-amber-200' : 'text-slate-300'}`}
+      >
+        {hintMsg ?? 'Nối hai hình giống nhau, tối đa hai góc rẽ.'}
       </p>
-
-      {hintMsg && (
-        <p
-          className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
-            hintPair
-              ? 'border border-cyan-500/30 bg-cyan-500/15 text-cyan-200'
-              : 'bg-amber-500/15 text-amber-200'
-          }`}
-        >
-          {hintMsg}
-        </p>
-      )}
 
       <div className="relative rounded-2xl bg-slate-900 p-3">
         <div
-          className="grid gap-1.5"
+          className="grid"
           style={{
             gridTemplateColumns: `repeat(${initialBoard.cols}, minmax(0, 1fr))`,
           }}
@@ -274,13 +296,16 @@ export const PikachuGame = memo(function PikachuGame({
               return <div key={idx} className="aspect-square rounded-lg bg-slate-950/40" />;
             }
 
+            const [Icon, label, tint] = PIKACHU_ICONS[val - 1]!;
             return (
               <button
                 key={idx}
+                disabled={isSubmitting || isAutoShuffling}
+                aria-pressed={isSelected}
                 type="button"
-                aria-label={`Ô hàng ${r + 1} cột ${c + 1}: ${PIKACHU_ICONS[val] ?? 'Hình'}`}
+                aria-label={`Ô hàng ${r + 1} cột ${c + 1}: ${label}`}
                 onClick={() => handleCellClick(r, c)}
-                className={`flex aspect-square items-center justify-center rounded-xl text-xl transition sm:text-2xl ${
+                className={`flex min-w-0 aspect-square items-center justify-center rounded-lg transition [box-shadow:inset_0_0_0_2px_#0f172a] sm:rounded-xl ${
                   isSelected
                     ? 'scale-105 border-2 border-amber-400 bg-amber-500/25 shadow-lg'
                     : isHinted
@@ -288,7 +313,7 @@ export const PikachuGame = memo(function PikachuGame({
                       : 'border border-slate-700/80 bg-slate-800/90 hover:border-indigo-400/60 hover:bg-slate-800'
                 }`}
               >
-                {PIKACHU_ICONS[val] ?? '⭐'}
+                <Icon className={`size-[62%] fill-current/20 ${tint}`} strokeWidth={2.3} />
               </button>
             );
           })}
@@ -297,7 +322,9 @@ export const PikachuGame = memo(function PikachuGame({
         {svgPoints && (
           <svg
             viewBox={`0 0 ${initialBoard.cols * 100} ${initialBoard.rows * 100}`}
-            className="pointer-events-none absolute inset-3 overflow-visible"
+            aria-hidden="true"
+            preserveAspectRatio="none"
+            className="pointer-events-none absolute inset-3 h-[calc(100%-1.5rem)] w-[calc(100%-1.5rem)] overflow-visible"
           >
             <polyline
               points={svgPoints}
@@ -320,35 +347,13 @@ export const PikachuGame = memo(function PikachuGame({
         )}
       </div>
 
-      {cleared &&
-        (isSubmitting ? (
-          <div className="flex items-center justify-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-500/15 p-3 text-sm font-bold text-indigo-100">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            Đang lưu thời gian hoàn thành...
-          </div>
-        ) : submitError ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/15 p-3 text-xs font-bold text-rose-200">
-            <span className="inline-flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
-              {submitError}
-            </span>
-            {onRetrySubmit && (
-              <button
-                type="button"
-                onClick={onRetrySubmit}
-                className="inline-flex items-center gap-1 rounded-lg bg-rose-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-400"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Thử gửi lại
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="flex items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 p-3 text-sm font-bold text-emerald-200">
-            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-            Xuất sắc! Bạn đã dọn sạch bàn Pikachu!
-          </div>
-        ))}
+      {cleared && (
+        <AttemptFeedback
+          isSubmitting={isSubmitting}
+          submitError={submitError}
+          onRetrySubmit={onRetrySubmit}
+        />
+      )}
     </div>
   );
 });

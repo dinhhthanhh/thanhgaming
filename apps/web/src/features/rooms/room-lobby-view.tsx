@@ -916,7 +916,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                       : 'bg-slate-800 text-slate-400'
                   }`}
                 >
-                  {member.isReady ? 'Sẵn sàng ✓' : 'Đang chuẩn bị'}
+                  {member.isReady ? 'Sẵn sàng' : 'Đang chuẩn bị'}
                 </span>
               )}
             </div>
@@ -1026,7 +1026,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-4 [overflow-wrap:anywhere]">
       {joinNotice && (
         <div
           role="status"
@@ -1056,7 +1056,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
       )}
 
       {/* Bảng thông tin sảnh phòng */}
-      <section className="rounded-3xl border border-slate-800 bg-gradient-to-br from-slate-900 via-[#0d1424] to-indigo-950/40 p-6 sm:p-8">
+      <section className="rounded-3xl border border-slate-800 bg-gradient-to-br from-slate-900 via-[#0d1424] to-indigo-950/40 p-3 sm:p-8">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center gap-2">
@@ -1073,7 +1073,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                       firstGameKey === 'co-ca-ngua' ||
                       firstGameKey === 'draw-and-guess')
                   ) {
-                    return 'Bàn Party nhiều người';
+                    return 'Chơi theo nhóm';
                   }
                   return PLAY_MODE_LABELS[room.playMode];
                 })()}
@@ -1209,7 +1209,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
           <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
             <span className="inline-flex items-center gap-1.5 font-bold text-white">
               <Users className="h-4 w-4 text-indigo-400" />
-              Ghế chơi: {room.activePlayers} / {room.maxPlayers} (Giới hạn trần)
+              Ghế chơi: {room.activePlayers} / {room.maxPlayers}
             </span>
             <span className="font-semibold text-emerald-300">Sẵn sàng: {readyCount} người</span>
             {room.allowSpectators && (
@@ -1300,7 +1300,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                 ) : (
                   <CheckCircle2 className="h-3.5 w-3.5" />
                 )}
-                {selfMember.isReady ? 'Đã sẵn sàng ✓ (Bấm để hủy)' : 'Báo sẵn sàng!'}
+                {selfMember.isReady ? 'Hủy sẵn sàng' : 'Báo sẵn sàng'}
               </button>
             )}
 
@@ -1366,7 +1366,10 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
                       <span className="text-[10px] text-indigo-300">(Bạn)</span>
                     )}
                     {room.status === 'waiting' && m.isReady && (
-                      <span className="text-[10px] text-emerald-300">✓</span>
+                      <CheckCircle2
+                        aria-label="Đã sẵn sàng"
+                        className="size-3.5 text-emerald-300"
+                      />
                     )}
                   </span>
                 );
@@ -1685,6 +1688,14 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
         <QuickReactionsBar roomId={room.id} socket={activeSocket} />
       )}
 
+      {socketState === 'reconnecting' && room.status === 'running' && (
+        <p
+          role="status"
+          className="order-first flex items-center gap-2 rounded-xl bg-amber-400/10 px-3 py-2 text-sm text-amber-200"
+        >
+          <Loader2 className="size-4 shrink-0 animate-spin" /> Đang kết nối lại và đồng bộ ván chơi…
+        </p>
+      )}
       {/* Khu vực Thi đấu & Trò chơi trực tiếp */}
       <TournamentArena
         snapshot={snapshot}
@@ -1695,7 +1706,7 @@ export function RoomLobbyView({ roomId }: RoomLobbyViewProps) {
       />
 
       {/* Danh sách người chơi trên bàn & Danh sách khán giả tách riêng */}
-      <div className="grid gap-4 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6 lg:col-span-7">
           <div className="flex items-center justify-between gap-3">
             <div>

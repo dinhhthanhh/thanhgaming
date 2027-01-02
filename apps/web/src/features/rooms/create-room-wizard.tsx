@@ -422,9 +422,9 @@ export function CreateRoomWizard() {
   };
 
   const stepItems = [
-    { stepNo: 1 as const, label: 'Chọn dòng game' },
-    { stepNo: 2 as const, label: 'Chọn trò chơi' },
-    { stepNo: 3 as const, label: 'Chỉnh luật & Mở bàn' },
+    { stepNo: 1 as const, label: 'Kiểu chơi' },
+    { stepNo: 2 as const, label: 'Trò chơi' },
+    { stepNo: 3 as const, label: 'Luật chơi' },
   ];
 
   return (
@@ -441,10 +441,7 @@ export function CreateRoomWizard() {
         ) : (
           <div className="flex items-center gap-2 text-slate-300">
             <Sparkles className="h-4 w-4 shrink-0 text-emerald-400" />
-            <span>
-              <strong>Mở bàn ngay không cần tạo tài khoản!</strong> Thiếu người có thể thêm Bot AI
-              vào chơi cùng ngay trong sảnh.
-            </span>
+            <span>Bạn có thể mở phòng bằng biệt danh.</span>
           </div>
         )}
 
@@ -497,18 +494,21 @@ export function CreateRoomWizard() {
       )}
 
       {/* Thanh bước tiến trình */}
-      <ol className="grid gap-2.5 sm:grid-cols-3">
+      <ol className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
         {stepItems.map((item) => {
           const isActive = step === item.stepNo;
           const isCompleted = step > item.stepNo;
-          const canJump = item.stepNo === 1 || selectedCategory !== null;
+          const canJump =
+            item.stepNo === 1 ||
+            (item.stepNo === 2 ? selectedCategory !== null : selectedGames.length > 0);
           return (
             <li key={item.stepNo}>
               <button
                 type="button"
+                aria-current={isActive ? 'step' : undefined}
                 disabled={!canJump}
                 onClick={() => canJump && setStep(item.stepNo)}
-                className={`flex w-full items-center gap-2.5 rounded-xl border p-3 text-left transition ${
+                className={`flex w-full flex-col sm:flex-row items-center gap-1 sm:gap-2.5 rounded-xl border p-2 sm:p-3 text-left transition ${
                   isActive
                     ? 'border-indigo-400 bg-indigo-500/15 text-white'
                     : isCompleted
@@ -565,9 +565,9 @@ export function CreateRoomWizard() {
       {step === 1 && (
         <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
           <div>
-            <h2 className="text-lg font-bold text-white">Bước 1: Chọn dòng trò chơi bạn muốn mở</h2>
+            <h2 className="text-lg font-bold text-white">Bạn muốn chơi theo kiểu nào?</h2>
             <p className="mt-1 text-xs text-slate-400">
-              Mỗi dòng game được thiết kế bàn chơi, số ghế và bộ luật riêng chuẩn xác.
+              Chọn cách bạn muốn thi đấu để xem các trò chơi phù hợp.
             </p>
           </div>
 
@@ -616,11 +616,11 @@ export function CreateRoomWizard() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-lg font-bold text-white">
-                Bước 2: Chọn trò chơi ({experienceDescriptor.labelVi})
+                Chọn trò chơi · {experienceDescriptor.labelVi}
               </h2>
               <p className="mt-1 text-xs text-slate-400">
                 {selectedCategory === 'duel_1v1' || selectedCategory === 'party_ffa'
-                  ? 'Chọn 1 trò chơi để mở bàn — ở bước sau bạn sẽ chỉnh số ghế & luật riêng của trò đó.'
+                  ? 'Chọn một trò chơi. Bạn có thể chỉnh luật ở bước tiếp theo.'
                   : 'Có thể chọn 1 trò chơi nhanh hoặc chọn nhiều trò để ghép chuỗi vòng đấu liên tiếp!'}
               </p>
             </div>
@@ -630,7 +630,7 @@ export function CreateRoomWizard() {
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              Đổi dòng game
+              Đổi kiểu chơi
             </button>
           </div>
 
@@ -652,6 +652,7 @@ export function CreateRoomWizard() {
                   <button
                     key={game.gameVersionId}
                     type="button"
+                    aria-pressed={checked}
                     onClick={() => handlePickGame(game)}
                     className={`flex flex-col items-start gap-2 rounded-xl border p-4 text-left transition ${
                       checked
@@ -664,8 +665,8 @@ export function CreateRoomWizard() {
                       {checked ? (
                         <span className="shrink-0 whitespace-nowrap rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
                           {selectedCategory === 'elimination' || selectedCategory === 'score_attack'
-                            ? `Vòng ${orderIndex + 1} ✓`
-                            : 'Đang chọn ✓'}
+                            ? `Vòng ${orderIndex + 1}`
+                            : 'Đang chọn'}
                         </span>
                       ) : selectedCategory === 'elimination' ||
                         selectedCategory === 'score_attack' ? (
@@ -680,10 +681,8 @@ export function CreateRoomWizard() {
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
                       <span className="rounded-md bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-indigo-300">
                         {selectedCategory === 'duel_1v1'
-                          ? '1 chọi 1 · Trần 2 ghế (hoặc nhánh tối đa 32 người)'
-                          : selectedCategory === 'party_ffa'
-                            ? `Tối đa ${game.maxPlayers} người chơi · Bấm Sẵn sàng là chơi`
-                            : 'Tối đa 100 người · Bấm Sẵn sàng là thi'}
+                          ? '2 người hoặc giải loại trực tiếp tối đa 32 người'
+                          : `${game.minPlayers}–${game.maxPlayers} người chơi`}
                       </span>
                     </div>
                   </button>
@@ -692,7 +691,7 @@ export function CreateRoomWizard() {
             </div>
           ) : (
             <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-5 text-sm text-slate-300">
-              Chưa có trò chơi nào cho dòng này.
+              Chưa có trò chơi phù hợp.
             </div>
           )}
 
@@ -703,7 +702,7 @@ export function CreateRoomWizard() {
               onClick={() => setStep(3)}
               className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-extrabold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
             >
-              Tiếp tục chỉnh luật &amp; mở bàn
+              Tiếp tục chọn luật
               <ArrowRight className="h-4 w-4" />
             </button>
           </div>
@@ -714,13 +713,11 @@ export function CreateRoomWizard() {
       {step === 3 && selectedCategory && experienceDescriptor && (
         <form
           onSubmit={(e) => void handleCreateSubmit(e)}
-          className="space-y-6 rounded-2xl border border-slate-800 bg-slate-900/70 p-6"
+          className="space-y-6 rounded-2xl border border-slate-800 bg-slate-900/70 p-3 sm:p-6"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-lg font-bold text-white">
-                Bước 3: Thiết lập bàn chơi &amp; Luật riêng
-              </h2>
+              <h2 className="text-lg font-bold text-white">Tùy chỉnh luật chơi</h2>
               <p className="mt-1 text-xs text-slate-400">
                 {experienceDescriptor.labelVi} ·{' '}
                 <strong className="text-emerald-300">
@@ -749,7 +746,7 @@ export function CreateRoomWizard() {
               <div className="space-y-4 rounded-2xl border border-indigo-500/30 bg-slate-950/75 p-4 sm:p-5">
                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-indigo-300">
                   <Users className="h-4 w-4" />
-                  <span>Cấu hình số ghế &amp; Nhịp thi đấu</span>
+                  <span>Số người và thời gian chơi</span>
                 </div>
 
                 {selectedCategory === 'duel_1v1' && (
@@ -764,7 +761,7 @@ export function CreateRoomWizard() {
                             : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700'
                         }`}
                       >
-                        <p className="text-xs font-extrabold">Bàn Tay Đôi (Đúng 2 ghế chơi)</p>
+                        <p className="text-xs font-extrabold">Tay đôi · 2 người</p>
                         <p className="mt-1 text-[11px] text-slate-300">
                           Vào đủ 2 người chiến ngay, có thể gọi Bot AI. Bạn vào sau ngồi xem trực
                           tiếp chờ đổi ghế!
@@ -780,9 +777,7 @@ export function CreateRoomWizard() {
                             : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700'
                         }`}
                       >
-                        <p className="text-xs font-extrabold">
-                          Giải Đấu Chia Nhánh (Trần 32 người)
-                        </p>
+                        <p className="text-xs font-extrabold">Loại trực tiếp · Tối đa 32 người</p>
                         <p className="mt-1 text-[11px] text-slate-300">
                           Không cần đăng ký trước số người — cứ vào bấm Sẵn sàng là tự chia cặp 1v1
                           loại trực tiếp!
@@ -817,22 +812,17 @@ export function CreateRoomWizard() {
                 {selectedCategory === 'party_ffa' && primarySingleGame && (
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-100">
-                      <p className="font-extrabold">
-                        Giới hạn trần: tối đa {resolvedMaxPlayers} ghế chơi
-                      </p>
+                      <p className="font-extrabold">Tối đa {resolvedMaxPlayers} ghế chơi</p>
                       <p className="mt-1 text-[11px] leading-relaxed text-emerald-200/90">
-                        Không cần đăng ký trước số người! Bao nhiêu bạn vào sảnh bấm{' '}
-                        <strong>Sẵn sàng</strong> (tối thiểu {primarySingleGame.minPlayers} người)
-                        là từng đó người vào chơi. Đủ trần {resolvedMaxPlayers}/{resolvedMaxPlayers}{' '}
-                        ghế thì người vào sau tự động lên <strong>ghế khán giả</strong> và có thể
-                        xin đổi chỗ.
+                        Cần ít nhất {primarySingleGame.minPlayers} người sẵn sàng. Khi bàn đầy,
+                        người mới có thể xem và xin đổi chỗ.
                       </p>
                     </div>
 
                     {primarySingleGame.gameKey !== 'draw-and-guess' && (
                       <div>
                         <span className="block text-xs font-medium text-slate-300">
-                          Thời gian mỗi lượt (Hết giờ tự đi/rút bài chống kẹt bàn)
+                          Thời gian mỗi lượt
                         </span>
                         <div className="mt-1.5 flex flex-wrap gap-1.5">
                           {TURN_TIME_OPTIONS.map((sec) => (
@@ -858,7 +848,7 @@ export function CreateRoomWizard() {
                 {(selectedCategory === 'elimination' || selectedCategory === 'score_attack') && (
                   <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3.5 text-xs text-indigo-100">
-                      <p className="font-extrabold">Giới hạn trần: {resolvedMaxPlayers} người</p>
+                      <p className="font-extrabold">Tối đa {resolvedMaxPlayers} người</p>
                       <p className="mt-1 text-[11px] text-indigo-200/90">
                         Không cần đăng ký trước — ai vào sảnh bấm <strong>Sẵn sàng</strong> sẽ vào
                         thi đấu ngay khi Chủ phòng bắt đầu.
@@ -1048,7 +1038,7 @@ export function CreateRoomWizard() {
                       id="host-nickname"
                       type="text"
                       maxLength={32}
-                      placeholder="Để trống sẽ tự đặt User ngẫu nhiên"
+                      placeholder="Để trống để nhận tên ngẫu nhiên"
                       value={hostNickname}
                       onChange={(e) => setHostNickname(e.target.value)}
                       className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-indigo-400"
@@ -1058,7 +1048,7 @@ export function CreateRoomWizard() {
 
                 <div className={viewer && !viewer.isGuest ? 'sm:col-span-2' : ''}>
                   <label htmlFor="room-name" className="block text-xs font-medium text-slate-300">
-                    Tên bàn chơi / phòng chơi (bỏ trống sẽ tự đặt đẹp)
+                    Tên phòng (có thể để trống)
                   </label>
                   <input
                     id="room-name"
@@ -1153,7 +1143,7 @@ export function CreateRoomWizard() {
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-4">
             <p className="text-xs text-slate-400">
-              Mở bàn xong có sẵn Mã mời, Link 1 chạm và nút thêm Bot AI trong sảnh!
+              Sau khi tạo phòng, bạn có thể mời bạn bè bằng mã hoặc đường dẫn.
             </p>
             <button
               type="submit"
@@ -1161,7 +1151,7 @@ export function CreateRoomWizard() {
               className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-6 py-3 text-sm font-extrabold text-slate-950 shadow-sm transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-              Mở bàn chơi ngay!
+              {isSubmitting ? 'Đang tạo phòng…' : 'Tạo phòng'}
             </button>
           </div>
         </form>

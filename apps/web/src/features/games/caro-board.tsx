@@ -1,7 +1,7 @@
 'use client';
 
 import type { CaroPublicState, MatchView } from '@thanhgaming/contracts';
-import { Eye, Loader2, Swords, Trophy } from 'lucide-react';
+import { Circle, Eye, Loader2, Swords, Trophy, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
 import type { Socket } from 'socket.io-client';
 import { TurnCountdownPill } from '@/features/games/turn-countdown-pill';
@@ -23,6 +23,7 @@ export const CaroBoard = memo(function CaroBoard({
   onMatchUpdated,
   onRequestResync,
 }: CaroBoardProps) {
+  const [zoom, setZoom] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [pendingCell, setPendingCell] = useState<string | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
@@ -75,45 +76,45 @@ export const CaroBoard = memo(function CaroBoard({
   };
 
   return (
-    <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-950/80 p-4 sm:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/80 px-4 py-3">
+    <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-950/80 p-1.5 sm:p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/80 px-2 py-2">
         <div
-          className={`flex items-center gap-2 text-sm font-bold ${
+          className={`flex min-w-0 flex-1 items-center gap-1.5 text-xs sm:text-sm font-bold ${
             state.activeSide === 1 && match.status === 'in_progress'
               ? 'text-cyan-300'
               : 'text-slate-300'
           }`}
         >
-          <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-cyan-500/20 font-extrabold text-cyan-300 ring-1 ring-cyan-400/40">
+          <span className="inline-flex shrink-0 h-7 w-7 items-center justify-center rounded-lg bg-cyan-500/20 font-extrabold text-cyan-300 ring-1 ring-cyan-400/40">
             X
           </span>
-          <span>
+          <span className="truncate">
             {side1?.displayName ?? 'Người chơi 1'}
-            {side1?.isBot ? ' 🤖' : ''}
+            {side1?.isBot ? ' · Máy' : ''}
           </span>
           {match.winnerSideNo === 1 && <Trophy className="h-4 w-4 text-amber-400" />}
         </div>
 
         <div className="flex items-center gap-2">
-          <Swords className="h-4 w-4 text-slate-500" />
+          <Swords className="hidden h-4 w-4 text-slate-500 sm:block" />
           {match.status === 'in_progress' && (
             <TurnCountdownPill deadlineAt={match.turnDeadlineAt} />
           )}
         </div>
 
         <div
-          className={`flex items-center gap-2 text-sm font-bold ${
+          className={`flex min-w-0 flex-1 items-center gap-1.5 text-xs sm:text-sm font-bold ${
             state.activeSide === 2 && match.status === 'in_progress'
               ? 'text-rose-300'
               : 'text-slate-300'
           }`}
         >
           {match.winnerSideNo === 2 && <Trophy className="h-4 w-4 text-amber-400" />}
-          <span>
+          <span className="ml-auto truncate">
             {side2?.displayName ?? 'Người chơi 2'}
-            {side2?.isBot ? ' 🤖' : ''}
+            {side2?.isBot ? ' · Máy' : ''}
           </span>
-          <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-rose-500/20 font-extrabold text-rose-300 ring-1 ring-rose-400/40">
+          <span className="inline-flex shrink-0 h-7 w-7 items-center justify-center rounded-lg bg-rose-500/20 font-extrabold text-rose-300 ring-1 ring-rose-400/40">
             O
           </span>
         </div>
@@ -122,7 +123,7 @@ export const CaroBoard = memo(function CaroBoard({
       <div className="text-center text-xs font-semibold">
         {isDraw ? (
           <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-700/60 px-4 py-1.5 text-sm font-bold text-slate-100">
-            🤝 Hòa bàn cờ! Hai kỳ thủ ngang tài ngang sức!
+            Ván hòa. Hai bạn ngang tài!
           </span>
         ) : match.status === 'completed' ? (
           <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-4 py-1.5 text-sm font-bold text-amber-200">
@@ -132,12 +133,10 @@ export const CaroBoard = memo(function CaroBoard({
         ) : isMyTurn ? (
           <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 px-4 py-1.5 text-emerald-200">
             {isSending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            Đến lượt bạn ({mySide?.sideNo === 1 ? 'Quân X' : 'Quân O'}) — Chạm vào ô trống để đánh!
+            Lượt bạn ({mySide?.sideNo === 1 ? 'X' : 'O'}) · Chạm ô trống để đi
           </span>
         ) : mySide ? (
-          <span className="text-slate-400">
-            Đang chờ đối thủ đi nước thứ #{state.moveCount + 1}...
-          </span>
+          <span className="text-slate-400">Chờ đối thủ đi nước thứ {state.moveCount + 1}…</span>
         ) : (
           <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/15 px-3.5 py-1 text-indigo-200">
             <Eye className="h-3.5 w-3.5 text-indigo-300" />
@@ -151,11 +150,26 @@ export const CaroBoard = memo(function CaroBoard({
 
       {moveError && <p className="text-center text-xs font-medium text-rose-300">{moveError}</p>}
 
-      <div className="mx-auto max-w-[560px] overflow-x-auto pb-1">
+      <div className="mx-auto flex max-w-[560px] items-center justify-between gap-2 text-xs text-slate-300">
+        <span>
+          Nối <strong className="text-white">{state.winLength} quân</strong> liên tiếp để thắng
+        </span>
+        <button
+          type="button"
+          aria-pressed={zoom}
+          onClick={() => setZoom((v) => !v)}
+          className="inline-flex min-h-10 shrink-0 items-center gap-1 rounded-xl bg-slate-800 px-3 text-indigo-200 sm:hidden"
+        >
+          {zoom ? <ZoomOut className="size-4" /> : <ZoomIn className="size-4" />}
+          {zoom ? 'Thu nhỏ' : 'Phóng to'}
+        </button>
+      </div>
+      <div className="mx-auto max-h-[70svh] max-w-[560px] overflow-auto sm:max-h-none sm:max-w-[clamp(350px,calc(100svh-390px),560px)]">
         <div
-          className="mx-auto grid w-max min-w-full gap-[2px] rounded-xl bg-slate-800 p-[2px]"
+          className="mx-auto grid w-full gap-px overflow-hidden rounded-lg bg-slate-700 p-px sm:!min-w-0"
           style={{
-            gridTemplateColumns: `repeat(${state.boardSize}, minmax(${state.boardSize >= 19 ? 24 : 22}px, 1fr))`,
+            gridTemplateColumns: `repeat(${state.boardSize}, minmax(0, 1fr))`,
+            minWidth: zoom ? state.boardSize * 38 : 0,
           }}
         >
           {state.cells.map((cell, idx) => {
@@ -170,17 +184,17 @@ export const CaroBoard = memo(function CaroBoard({
                 type="button"
                 disabled={!isMyTurn || cell !== 0 || isSending}
                 onClick={() => void handleCellClick(r, c)}
-                aria-label={`Ô hàng ${r + 1} cột ${c + 1}`}
-                className={`flex aspect-square items-center justify-center text-xs font-extrabold transition sm:text-sm ${
+                aria-label={`Ô hàng ${r + 1} cột ${c + 1}${cell === 1 ? ', X' : cell === 2 ? ', O' : ''}`}
+                className={`flex min-w-0 aspect-square items-center justify-center text-xs font-extrabold transition sm:text-sm ${
                   isWinCell
                     ? 'bg-amber-500/30 ring-1 ring-amber-400'
                     : isLast
-                      ? 'bg-indigo-950'
+                      ? 'bg-indigo-500/35 ring-1 ring-inset ring-indigo-300'
                       : 'bg-[#0e1526] hover:bg-slate-900'
                 } disabled:cursor-default`}
               >
-                {cell === 1 && <span className="text-cyan-300">X</span>}
-                {cell === 2 && <span className="text-rose-400">O</span>}
+                {cell === 1 && <X className="size-[84%] text-cyan-300" strokeWidth={3.5} />}
+                {cell === 2 && <Circle className="size-[76%] text-rose-400" strokeWidth={3} />}
                 {cell === 0 && pendingCell === `${r}:${c}` && (
                   <span
                     className={`animate-pulse opacity-60 ${

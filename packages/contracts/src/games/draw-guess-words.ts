@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { EASY_WORD_BANK, HARD_WORD_BANK, MEDIUM_WORD_BANK } from './draw-guess-wordbank.js';
+import {
+  EASY_WORD_BANK,
+  IDIOM_WORD_BANK,
+  MEDIUM_WORD_BANK,
+  SCENE_SUBJECTS,
+  SCENE_ACTIONS,
+} from './draw-guess-wordbank.js';
 import { createMulberry32, shuffleInPlace } from './prng.js';
 
 export const DrawGuessDifficultySchema = z.enum(['easy', 'medium', 'hard']);
@@ -17,11 +23,6 @@ export const DRAW_GUESS_DIFFICULTY_LABELS_VI: Readonly<Record<DrawGuessDifficult
   hard: 'Khó',
 };
 
-export interface DrawGuessOnlineWordPools {
-  readonly nouns?: readonly string[];
-  readonly idioms?: readonly string[];
-}
-
 export interface DrawGuessWordOption {
   readonly word: string;
   readonly difficulty: DrawGuessDifficulty;
@@ -31,7 +32,10 @@ export interface DrawGuessWordOption {
 
 export const VIETNAMESE_EASY_WORDS: readonly string[] = EASY_WORD_BANK;
 export const VIETNAMESE_MEDIUM_WORDS: readonly string[] = MEDIUM_WORD_BANK;
-export const VIETNAMESE_CA_DAO_HARD_WORDS: readonly string[] = HARD_WORD_BANK;
+export const VIETNAMESE_CA_DAO_HARD_WORDS: readonly string[] = IDIOM_WORD_BANK;
+export const VIETNAMESE_SCENE_WORDS: readonly string[] = /* @__PURE__ */ SCENE_SUBJECTS.flatMap(
+  (who) => SCENE_ACTIONS.map((action) => `${who} ${action}`),
+);
 
 const PROFANITY_SINGLE_WORDS = new Set([
   'ỉa',
@@ -184,138 +188,6 @@ export function isFamilyFriendlyVietnameseWord(raw: string): boolean {
   return true;
 }
 
-// Combinatorial pools for effectively unlimited (>20,000) unique Vietnamese phrases
-const PROC_SUBJECTS: readonly string[] = [
-  'mèo',
-  'chó',
-  'vịt',
-  'gấu trúc',
-  'khủng long',
-  'phi hành gia',
-  'cướp biển',
-  'robot',
-  'cá mập',
-  'bạch tuộc',
-  'chim cánh cụt',
-  'ninja',
-  'phù thủy',
-  'siêu nhân',
-  'đầu bếp',
-  'bác sĩ',
-  'ca sĩ',
-  'chú hề',
-  'tiên cá',
-  'người tuyết',
-  'con khỉ',
-  'con thỏ',
-  'con cáo',
-  'con ếch',
-  'con cua',
-  'con rùa',
-  'con cú',
-  'nông dân',
-  'học sinh',
-  'thợ lặn',
-  'công chúa',
-  'hoàng tử',
-  'thám tử',
-  'ông già noel',
-  'người ngoài hành tinh',
-  'ma cà rồng',
-];
-
-const PROC_ACTIONS: readonly string[] = [
-  'ăn phở',
-  'uống trà sữa',
-  'đạp xe',
-  'lướt ván',
-  'câu cá',
-  'chơi guitar',
-  'đá bóng',
-  'ăn kem',
-  'nhảy dù',
-  'trồng cây',
-  'ngủ gật',
-  'đọc sách',
-  'nấu ăn',
-  'tắm biển',
-  'trượt tuyết',
-  'bắt bướm',
-  'chụp ảnh',
-  'uống cà phê',
-  'ăn bánh mì',
-  'lái tên lửa',
-  'đánh cầu lông',
-  'tưới hoa',
-  'làm ảo thuật',
-  'thả diều',
-  'hát karaoke',
-  'chơi game',
-  'tập yoga',
-  'bơi lội',
-  'leo núi',
-  'ăn dưa hấu',
-];
-
-const PROC_SETTINGS: readonly string[] = [
-  'trên mặt trăng',
-  'dưới mưa',
-  'trên biển',
-  'trong rừng',
-  'giữa sa mạc',
-  'trên mây',
-  'trong bếp',
-  'trên nóc nhà',
-  'dưới đáy biển',
-  'trong công viên',
-  'trên núi lửa',
-  'giữa lớp học',
-  'trong thang máy',
-  'ở bắc cực',
-];
-
-const PROC_ADJECTIVES: readonly string[] = [
-  'bay',
-  'khổng lồ',
-  'tí hon',
-  'bốc lửa',
-  'băng giá',
-  'cầu vồng',
-  'đeo kính',
-  'đội mũ',
-  'biết nói',
-  'máy móc',
-  'thủy tinh',
-  'vàng ròng',
-  'đang khóc',
-  'đang cười',
-  'đang nhảy',
-  'đang ngủ',
-];
-
-const PROC_NOUNS_EASY: readonly string[] = [
-  'cái mũ',
-  'bông hoa',
-  'ngôi nhà',
-  'cây kem',
-  'quả táo',
-  'chiếc xe',
-  'đám mây',
-  'con cá',
-  'con mèo',
-  'con gà',
-  'quả bóng',
-  'chiếc ô',
-  'con vịt',
-  'cái cốc',
-  'hộp quà',
-  'ngôi sao',
-  'trái tim',
-  'cây đàn',
-  'bánh kem',
-  'con bướm',
-];
-
 export function normalizeVietnameseGuess(input: string): string {
   return input
     .normalize('NFD')
@@ -357,13 +229,19 @@ export function classifyVietnameseGuess(
   const normGuess = normalizeVietnameseGuess(guessRaw);
   const normSecret = normalizeVietnameseGuess(secretWord);
   if (!normGuess || !normSecret) return 'miss';
-  if (normGuess === normSecret) return 'exact';
+  // A missing space is not a typo. Check this before the edit-distance shortcut.
+  const secretNoSpace = normSecret.replaceAll(' ', '');
+  const guessNoSpace = normGuess.replaceAll(' ', '');
+  if (guessNoSpace === secretNoSpace) return 'exact';
 
   if (normGuess.length < 2) return 'miss';
 
   // Close edit distance (handles typos, missing 1-2 letters)
   const maxDist = normSecret.length <= 5 ? 1 : normSecret.length <= 12 ? 2 : 3;
-  if (levenshtein(normGuess, normSecret) <= maxDist) {
+  if (
+    Math.abs(secretNoSpace.length - guessNoSpace.length) <= maxDist &&
+    levenshtein(guessNoSpace, secretNoSpace) <= maxDist
+  ) {
     return 'close';
   }
 
@@ -376,17 +254,8 @@ export function classifyVietnameseGuess(
     return 'close';
   }
 
-  const secretNoSpace = normSecret.replace(/\s+/g, '');
-  const guessNoSpace = normGuess.replace(/\s+/g, '');
-  if (guessNoSpace === secretNoSpace) {
-    return 'exact';
-  }
-  if (levenshtein(guessNoSpace, secretNoSpace) <= maxDist) {
-    return 'close';
-  }
-
   const secretTokens = normSecret.split(' ').filter((t) => t.length >= 3);
-  const guessTokens = normGuess.split(' ').filter((t) => t.length >= 3);
+  const guessTokens = [...new Set(normGuess.split(' ').filter((t) => t.length >= 3))];
   if (secretTokens.length >= 2 && guessTokens.length >= 1) {
     let matchedTokens = 0;
     for (const gt of guessTokens) {
@@ -449,107 +318,38 @@ export function formatMaskedWord(secretWord: string, revealedIndices: readonly n
     .join(' ');
 }
 
-function generateProceduralWord(
-  rng: () => number,
-  difficulty: DrawGuessDifficulty,
-  usedSet: ReadonlySet<string>,
-): string {
-  const pick = <T>(arr: readonly T[]): T => arr[Math.floor(rng() * arr.length)]!;
-  for (let attempt = 0; attempt < 24; attempt += 1) {
-    let candidate = '';
-    if (difficulty === 'easy') {
-      candidate = `${pick(PROC_NOUNS_EASY)} ${pick(PROC_ADJECTIVES)}`;
-    } else if (difficulty === 'medium') {
-      candidate = `${pick(PROC_SUBJECTS)} ${pick(PROC_ACTIONS)}`;
-    } else {
-      candidate = `${pick(PROC_SUBJECTS)} ${pick(PROC_ACTIONS)} ${pick(PROC_SETTINGS)}`;
-    }
-    if (!usedSet.has(normalizeVietnameseGuess(candidate))) {
-      return candidate;
-    }
-  }
-  const fallback =
-    difficulty === 'easy'
-      ? `${pick(PROC_NOUNS_EASY)} ${pick(PROC_ADJECTIVES)}`
-      : difficulty === 'medium'
-        ? `${pick(PROC_SUBJECTS)} ${pick(PROC_ACTIONS)}`
-        : `${pick(PROC_SUBJECTS)} ${pick(PROC_ACTIONS)} ${pick(PROC_SETTINGS)}`;
-  return fallback;
-}
-
+// A full match offers up to 200 sets (10 players × 5 rounds × 4 draws).
+// Every pool can serve all of them. Start at a seeded random position and skip
+// seen answers without allocating or normalizing the full dictionary every turn.
 function pickFromPool(
   rng: () => number,
   difficulty: DrawGuessDifficulty,
-  curatedPool: readonly string[],
-  onlineCandidatesRaw: readonly string[],
-  usedSet: Set<string>,
+  pool: readonly string[],
+  category: string,
+  used: Set<string>,
 ): DrawGuessWordOption {
-  const onlineCandidates = onlineCandidatesRaw.filter((w) => {
-    const clean = w.trim().replace(/\s+/g, ' ');
-    const n = normalizeVietnameseGuess(clean);
-    if (!n || usedSet.has(n) || !isFamilyFriendlyVietnameseWord(clean)) return false;
-    if (difficulty === 'easy') {
-      const parts = clean.split(' ');
-      return parts.length === 2 && clean.length >= 4 && clean.length <= 14;
-    }
-    if (difficulty === 'medium') {
-      return clean.length >= 4 && clean.length <= 22;
-    }
-    return clean.length >= 8 && clean.length <= 48;
-  });
-
-  const curatedCandidates = curatedPool.filter((w) => !usedSet.has(normalizeVietnameseGuess(w)));
-
-  const curatedCategory =
-    difficulty === 'easy'
-      ? 'Từ điển · Cơ bản'
-      : difficulty === 'medium'
-        ? 'Từ điển · Trung bình'
-        : 'Ca dao / Thành ngữ';
-  const onlineCategory = difficulty === 'hard' ? 'Ca dao · Từ điển Online' : 'Từ điển Online';
-  const onlineChance = difficulty === 'easy' ? 0.3 : difficulty === 'medium' ? 0.4 : 0.35;
-
-  let chosenWord: string | null = null;
-  let category = curatedCategory;
-
-  const roll = rng();
-  if (onlineCandidates.length > 0 && roll < onlineChance) {
-    chosenWord = onlineCandidates[Math.floor(rng() * onlineCandidates.length)]!;
-    category = onlineCategory;
-  } else if (curatedCandidates.length > 0) {
-    chosenWord = curatedCandidates[Math.floor(rng() * curatedCandidates.length)]!;
-    category = curatedCategory;
-  } else if (onlineCandidates.length > 0) {
-    chosenWord = onlineCandidates[Math.floor(rng() * onlineCandidates.length)]!;
-    category = onlineCategory;
+  const start = Math.floor(rng() * pool.length);
+  for (let i = 0; i < pool.length; i++) {
+    const word = pool[(start + i) % pool.length]!;
+    const key = normalizeVietnameseGuess(word).replaceAll(' ', '');
+    if (used.has(key)) continue;
+    used.add(key);
+    return { word, difficulty, drawerMaxPoints: DRAWER_POINTS_BY_DIFFICULTY[difficulty], category };
   }
-
-  if (!chosenWord) {
-    chosenWord = generateProceduralWord(rng, difficulty, usedSet);
-    category = difficulty === 'hard' ? 'Ca dao · Mở rộng' : 'Từ điển · Mở rộng';
-  }
-
-  usedSet.add(normalizeVietnameseGuess(chosenWord));
-  return {
-    word: chosenWord,
-    difficulty,
-    drawerMaxPoints: DRAWER_POINTS_BY_DIFFICULTY[difficulty],
-    category,
-  };
+  throw new Error('No unused drawing prompts in the selected pool');
 }
 
 export function pickWordChoicesForTurn(
   seed: string,
   usedNormalizedWords: readonly string[],
-  onlinePools: DrawGuessOnlineWordPools = {},
 ): readonly [DrawGuessWordOption, DrawGuessWordOption, DrawGuessWordOption] {
   const rng = createMulberry32(seed);
-  const usedSet = new Set(usedNormalizedWords.map((w) => normalizeVietnameseGuess(w)));
-  const nouns = onlinePools.nouns ?? [];
-  const idioms = onlinePools.idioms ?? [];
-
-  const easy = pickFromPool(rng, 'easy', EASY_WORD_BANK, nouns, usedSet);
-  const medium = pickFromPool(rng, 'medium', MEDIUM_WORD_BANK, nouns, usedSet);
-  const hard = pickFromPool(rng, 'hard', HARD_WORD_BANK, idioms, usedSet);
+  const used = new Set(usedNormalizedWords.map((w) => w.replaceAll(' ', '')));
+  const easy = pickFromPool(rng, 'easy', EASY_WORD_BANK, 'Hình quen thuộc', used);
+  const medium = pickFromPool(rng, 'medium', MEDIUM_WORD_BANK, 'Thêm chi tiết', used);
+  const hard =
+    rng() < 0.7
+      ? pickFromPool(rng, 'hard', IDIOM_WORD_BANK, 'Thành ngữ, tục ngữ và ca dao', used)
+      : pickFromPool(rng, 'hard', VIETNAMESE_SCENE_WORDS, 'Tình huống vui', used);
   return [easy, medium, hard];
 }

@@ -12,8 +12,10 @@ import {
   type SocketAck,
 } from '@thanhgaming/contracts';
 import {
+  CheckCircle2,
   Eraser,
   Eye,
+  Loader2,
   PaintBucket,
   Palette,
   Pencil,
@@ -23,8 +25,18 @@ import {
   Trophy,
   Undo2,
 } from 'lucide-react';
-import { type FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type FormEvent,
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { Socket } from 'socket.io-client';
+import { groupWordHint } from './word-hint';
 import { TurnCountdownPill } from '@/features/games/turn-countdown-pill';
 import { dispatchMatchAction } from '@/lib/match-action';
 import { playComboSound, playMoveSound } from '@/lib/sound-effects';
@@ -139,6 +151,9 @@ function floodFillCanvas(
       data[cdIdx + 3] = fillA;
       if (
         y > 0 &&
+        (cx === left ||
+          visited[cpIdx - LOGICAL_W - 1] ||
+          !matchesTarget((cpIdx - LOGICAL_W - 1) * 4)) &&
         !visited[(y - 1) * LOGICAL_W + cx] &&
         matchesTarget(((y - 1) * LOGICAL_W + cx) * 4)
       ) {
@@ -146,6 +161,9 @@ function floodFillCanvas(
       }
       if (
         y < LOGICAL_H - 1 &&
+        (cx === left ||
+          visited[cpIdx + LOGICAL_W - 1] ||
+          !matchesTarget((cpIdx + LOGICAL_W - 1) * 4)) &&
         !visited[(y + 1) * LOGICAL_W + cx] &&
         matchesTarget(((y + 1) * LOGICAL_W + cx) * 4)
       ) {
@@ -215,7 +233,7 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
   onRequestResync,
 }: DrawAndGuessBoardProps) {
   const [isSending, setIsSending] = useState(false);
-  const [guessInput, setGuessInput] = useState('');
+  const [draft, setDraft] = useState({ turn: -1, text: '' });
   const [error, setError] = useState<string | null>(null);
 
   // Canvas drawing tool state
@@ -238,6 +256,7 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
     state && isDrawer && match.status === 'in_progress' && state.phase === 'drawing',
   );
   const currentTurnIndex = state?.turnIndex ?? 0;
+  const guessInput = draft.turn === currentTurnIndex ? draft.text : '';
 
   // Keep canvas synced with server RAM buffer on mount & turn change
   useEffect(() => {
@@ -245,28 +264,34 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
     const ctx = canvas?.getContext('2d');
     if (ctx && lastTurnIndexRef.current !== currentTurnIndex) {
       lastTurnIndexRef.current = currentTurnIndex;
+      activeStrokeRef.current = null;
       commandsRef.current = [];
       replayAllCommands(ctx, []);
     }
 
-    if (!socket || !state) return;
-    socket.emit(
-      'match:draw:sync',
-      { matchId: match.matchId },
-      (ack?: SocketAck<MatchDrawSyncResponse>) => {
-        if (!ack?.ok) return;
-        const c = canvasRef.current?.getContext('2d');
-        if (!c) return;
-        if (ack.data.turnIndex === currentTurnIndex) {
+    if (!socket) return;
+    let active = true;
+    const syncCanvas = () => {
+      if (!socket.connected) return;
+      socket.emit(
+        'match:draw:sync',
+        { matchId: match.matchId },
+        (ack?: SocketAck<MatchDrawSyncResponse>) => {
+          if (!active || !ack?.ok || ack.data.turnIndex !== currentTurnIndex) return;
+          const context = canvasRef.current?.getContext('2d');
+          if (!context) return;
           commandsRef.current = [...ack.data.commands];
-          replayAllCommands(c, commandsRef.current);
-        } else {
-          commandsRef.current = [];
-          replayAllCommands(c, []);
-        }
-      },
-    );
-  }, [currentTurnIndex, match.matchId, socket, state]);
+          replayAllCommands(context, commandsRef.current);
+        },
+      );
+    };
+    syncCanvas();
+    socket.on('connect', syncCanvas);
+    return () => {
+      active = false;
+      socket.off('connect', syncCanvas);
+    };
+  }, [currentTurnIndex, match.matchId, socket]);
 
   // Live incoming strokes & turn canvas clears
   useEffect(() => {
@@ -300,13 +325,19 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
     };
   }, [currentTurnIndex, match.matchId, socket]);
 
-  const chatCount = state?.publicChat.length ?? 0;
+  const lastMessageId = state?.publicChat.at(-1)?.id;
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }, [chatCount]);
+    const list = chatEndRef.current?.parentElement;
+    if (list) list.scrollTop = list.scrollHeight;
+  }, [lastMessageId]);
 
   const emitCanvasCommand = useCallback(
-    (cmd: DrawCanvasCommand) => {
+    (cmd: DrawCanvasCommand, alreadyDrawn = false) => {
+      if (!canDrawNow || !socket?.connected) {
+        setError('Mất kết nối. Đợi kết nối lại rồi vẽ tiếp nhé.');
+        return;
+      }
+      setError(null);
       const ctx = canvasRef.current?.getContext('2d');
       if (ctx) {
         if (cmd.kind === 'clear') {
@@ -317,18 +348,24 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
           replayAllCommands(ctx, commandsRef.current);
         } else {
           commandsRef.current.push(cmd);
-          drawCommand(ctx, cmd);
+          if (!alreadyDrawn) drawCommand(ctx, cmd);
         }
       }
-      if (socket?.connected) {
-        socket.emit('match:draw:command', {
+      socket.emit(
+        'match:draw:command',
+        {
           matchId: match.matchId,
           turnIndex: currentTurnIndex,
           command: cmd,
-        });
-      }
+        },
+        (ack?: SocketAck<{ ok: true }>) => {
+          if (!ack?.ok && lastTurnIndexRef.current === currentTurnIndex) {
+            setError(ack?.error.message ?? 'Nét vẽ chưa được gửi. Hãy thử lại.');
+          }
+        },
+      );
     },
-    [currentTurnIndex, match.matchId, socket],
+    [canDrawNow, currentTurnIndex, match.matchId, socket],
   );
 
   const toNormalizedPoint = (ev: React.PointerEvent<HTMLCanvasElement>): DrawStrokePoint | null => {
@@ -346,7 +383,11 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
   };
 
   const handleCanvasPointerDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!canDrawNow) return;
+    if (!canDrawNow || !ev.isPrimary || ev.button !== 0) return;
+    if (!socket?.connected) {
+      setError('Mất kết nối. Đợi kết nối lại rồi vẽ tiếp nhé.');
+      return;
+    }
     ev.preventDefault();
     const pt = toNormalizedPoint(ev);
     if (!pt) return;
@@ -366,24 +407,12 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
   };
 
   const handleCanvasPointerMove = (ev: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!canDrawNow || !activeStrokeRef.current) return;
+    if (!canDrawNow || !ev.isPrimary || !activeStrokeRef.current) return;
     const pt = toNormalizedPoint(ev);
     if (!pt) return;
     const pts = activeStrokeRef.current;
     const last = pts[pts.length - 1];
     if (last && Math.hypot(pt[0] - last[0], pt[1] - last[1]) < 4) return;
-    if (pts.length >= 150) {
-      // Flush chunk smoothly so ultra-long strokes never drop points
-      emitCanvasCommand({
-        kind: 'stroke',
-        color,
-        size: brushSize,
-        tool: tool === 'fill' ? 'brush' : tool,
-        points: [...pts],
-      });
-      activeStrokeRef.current = [last ?? pt, pt];
-      return;
-    }
     pts.push(pt);
     const ctx = canvasRef.current?.getContext('2d');
     if (ctx && last) {
@@ -394,6 +423,20 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
         tool: tool === 'fill' ? 'brush' : tool,
         points: [last, pt],
       });
+    }
+    if (pts.length >= 150) {
+      // Continue from the last drawn point so the local line has no gaps between chunks.
+      emitCanvasCommand(
+        {
+          kind: 'stroke',
+          color,
+          size: brushSize,
+          tool: tool === 'fill' ? 'brush' : tool,
+          points: pts,
+        },
+        true,
+      );
+      activeStrokeRef.current = [pt];
     }
   };
 
@@ -408,14 +451,7 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
       tool: tool === 'fill' ? 'brush' : tool,
       points: pts,
     };
-    commandsRef.current.push(cmd);
-    if (socket?.connected) {
-      socket.emit('match:draw:command', {
-        matchId: match.matchId,
-        turnIndex: currentTurnIndex,
-        command: cmd,
-      });
-    }
+    if (canDrawNow) emitCanvasCommand(cmd, true);
   };
 
   const sendAction = async (action: Record<string, unknown>) => {
@@ -432,8 +468,18 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
       });
       onMatchUpdated(updated);
       if (action['type'] === 'submit_guess') {
+        setDraft((current) =>
+          current.turn === currentTurnIndex && current.text.trim() === action['text']
+            ? { ...current, text: '' }
+            : current,
+        );
         const nextPub = updated.publicState as DrawAndGuessPublicState | null;
-        if (nextPub && mySide && nextPub.guessedSides.includes(mySide.sideNo)) {
+        if (
+          nextPub &&
+          mySide &&
+          !state?.guessedSides.includes(mySide.sideNo) &&
+          nextPub.guessedSides.includes(mySide.sideNo)
+        ) {
           playComboSound(2);
         }
       }
@@ -447,8 +493,7 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
   const handleGuessSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const text = guessInput.trim();
-    if (!text) return;
-    setGuessInput('');
+    if (!text || isSending || state?.phase !== 'drawing' || match.status !== 'in_progress') return;
     void sendAction({ type: 'submit_guess', text });
   };
 
@@ -492,57 +537,26 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
     : null;
 
   return (
-    <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-950/85 p-3.5 sm:p-5">
-      {/* Thanh đầu: Vòng, từ khóa / gợi ý gạch chân & đồng hồ */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/90 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="rounded-lg bg-indigo-500/20 px-2.5 py-1 font-extrabold text-indigo-200">
+    <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-950/85 p-1.5 sm:p-4">
+      {/* Turn, timer and masked prompt */}
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/90 p-2.5 sm:px-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
+          <span className="rounded-lg bg-indigo-500/20 px-2 py-1 font-bold text-indigo-200">
             Vòng {state.roundNumber}/{state.totalRounds}
           </span>
           {state.difficulty && (
             <span
-              className={`rounded-lg px-2 py-1 font-bold ${
-                state.difficulty === 'easy'
-                  ? 'bg-emerald-500/20 text-emerald-300'
-                  : state.difficulty === 'medium'
-                    ? 'bg-amber-500/20 text-amber-300'
-                    : 'bg-rose-500/20 text-rose-300'
-              }`}
+              className={`rounded-lg px-2 py-1 font-bold ${state.difficulty === 'easy' ? 'bg-emerald-500/20 text-emerald-300' : state.difficulty === 'medium' ? 'bg-amber-500/20 text-amber-300' : 'bg-rose-500/20 text-rose-300'}`}
             >
-              {DRAW_GUESS_DIFFICULTY_LABELS_VI[state.difficulty]} · {state.drawerMaxPoints}đ
-              {state.wordCategory ? ` · ${state.wordCategory}` : ''}
+              {DRAW_GUESS_DIFFICULTY_LABELS_VI[state.difficulty]}
+            </span>
+          )}
+          {state.phase === 'drawing' && (
+            <span className="truncate text-slate-300">
+              {isDrawer ? 'Bạn đang vẽ' : `${drawerSide?.displayName ?? 'Người chơi'} đang vẽ`}
             </span>
           )}
         </div>
-
-        <div className="text-center">
-          {state.phase === 'choosing_word' ? (
-            <p className="text-xs font-bold text-amber-200">
-              {isDrawer
-                ? 'Hãy chọn từ khóa để bắt đầu vẽ!'
-                : `Đang chờ ${drawerSide?.displayName ?? 'người vẽ'} chọn từ...`}
-            </p>
-          ) : isDrawer || state.phase === 'round_reveal' ? (
-            <p className="text-lg font-black tracking-wide text-emerald-300 sm:text-xl">
-              {priv?.secretWord ?? state.revealedAnswer ?? state.maskedWord}
-            </p>
-          ) : (
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 font-mono text-lg font-black text-white sm:text-xl">
-                {state.maskedWord.split('   ').map((group, gIdx) => (
-                  <span key={gIdx} className="inline-flex tracking-[0.16em]">
-                    {group}
-                  </span>
-                ))}
-              </div>
-              <p className="text-[10px] text-slate-400">
-                {state.wordPartLengths.join(' - ')} chữ cái · Đã gợi ý {state.revealedHintCount}/
-                {state.maxHints} ký tự
-              </p>
-            </div>
-          )}
-        </div>
-
         <div className="flex items-center gap-2">
           {match.status === 'completed' ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-3 py-1 text-xs font-extrabold text-amber-200">
@@ -556,10 +570,48 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
             />
           )}
         </div>
+        <div className="col-span-2 text-center">
+          {state.phase === 'choosing_word' ? (
+            <p className="text-xs font-semibold text-amber-200">
+              {isDrawer ? 'Chọn một từ để bắt đầu vẽ' : 'Chuẩn bị đoán từ'}
+            </p>
+          ) : state.phase === 'round_reveal' ? (
+            <p className="text-sm font-semibold text-slate-200">
+              {state.guessedSides.length}/{state.playerCount - 1} người đoán đúng
+            </p>
+          ) : isDrawer ? (
+            <p className="text-lg font-bold text-emerald-300 sm:text-xl">
+              {priv?.secretWord ?? 'Đang nhận từ…'}
+            </p>
+          ) : (
+            <div className="space-y-1" role="status" aria-atomic="true">
+              <div
+                aria-label="Gợi ý từ khóa"
+                className="flex flex-wrap justify-center gap-x-5 gap-y-1 font-mono text-xl font-bold text-cyan-100 sm:text-2xl"
+              >
+                {groupWordHint(state).map((group, index) => (
+                  <Fragment key={index}>
+                    {index > 0 && ' '}
+                    <span className="whitespace-nowrap tracking-[0.12em]">{group}</span>
+                  </Fragment>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-300">
+                {state.wordPartLengths.length} tiếng · {state.wordPartLengths.join(' + ')} chữ cái
+                {state.maxHints > 0 && (
+                  <>
+                    {' '}
+                    · Đã mở {state.revealedHintCount}/{state.maxHints} gợi ý
+                  </>
+                )}
+              </p>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Khu vực chính: Bảng vẽ + Chat & Bảng điểm */}
-      <div className="grid gap-4 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
         {/* Cột trái: Bảng vẽ + công cụ */}
         <div className="space-y-2.5 lg:col-span-8">
           <div className="relative overflow-hidden rounded-2xl border-2 border-slate-700 bg-white shadow-inner">
@@ -569,26 +621,26 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
               height={LOGICAL_H}
               onPointerDown={handleCanvasPointerDown}
               onPointerMove={handleCanvasPointerMove}
-              onPointerUp={finishStroke}
-              onPointerCancel={finishStroke}
-              className={`block aspect-[800/520] w-full touch-none select-none bg-white ${
-                canDrawNow ? 'cursor-crosshair' : 'cursor-default'
+              onPointerUp={(event) => {
+                if (event.isPrimary) finishStroke();
+              }}
+              onPointerCancel={(event) => {
+                if (event.isPrimary) finishStroke();
+              }}
+              aria-label="Bảng vẽ chung"
+              className={`aspect-[800/520] w-full select-none bg-white ${state.phase === 'drawing' ? 'block' : 'hidden'} ${
+                canDrawNow ? 'cursor-crosshair touch-none' : 'cursor-default'
               }`}
             />
 
             {/* Lớp chọn từ khóa cho Người vẽ */}
             {state.phase === 'choosing_word' && match.status === 'in_progress' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-slate-950/90 p-4 text-center backdrop-blur-sm">
+              <div className="flex min-h-52 flex-col items-center justify-center gap-3 bg-slate-950 p-3 text-center sm:min-h-80">
                 {isDrawer && priv?.wordChoices ? (
                   <>
                     <div>
-                      <h3 className="text-base font-extrabold text-white sm:text-lg">
-                        Chọn từ khóa bạn muốn vẽ!
-                      </h3>
-                      <p className="mt-0.5 text-xs text-slate-300">
-                        Kho <strong>&gt;4.100 từ</strong>: <strong>Từ điển Tiếng Việt</strong> (Dễ
-                        +100đ · Trung bình +125đ) &amp; <strong>Ca dao / Tục ngữ</strong> (Khó
-                        +150đ)
+                      <p className="text-sm text-slate-200">
+                        Càng nhiều người đoán đúng, bạn càng được nhiều điểm.
                       </p>
                     </div>
 
@@ -599,7 +651,7 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
                           type="button"
                           disabled={isSending}
                           onClick={() => void sendAction({ type: 'choose_word', choiceIndex: idx })}
-                          className={`flex flex-col items-center justify-between gap-1.5 rounded-xl border-2 p-3 text-center transition hover:scale-105 disabled:opacity-50 ${
+                          className={`flex w-full min-w-0 items-center justify-between gap-2 rounded-xl border-2 p-3 text-right transition hover:brightness-125 sm:flex-col sm:text-center disabled:opacity-50 ${
                             opt.difficulty === 'easy'
                               ? 'border-emerald-400/70 bg-emerald-500/15 text-emerald-100'
                               : opt.difficulty === 'medium'
@@ -607,12 +659,12 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
                                 : 'border-rose-400/70 bg-rose-500/15 text-rose-100'
                           }`}
                         >
-                          <span className="text-[10px] font-bold uppercase tracking-wider opacity-90">
-                            {DRAW_GUESS_DIFFICULTY_LABELS_VI[opt.difficulty]} · +
-                            {opt.drawerMaxPoints}đ
+                          <span className="max-w-24 shrink-0 text-left sm:text-center text-[11px] font-bold opacity-90">
+                            {DRAW_GUESS_DIFFICULTY_LABELS_VI[opt.difficulty]}
+                            <span className="block font-medium">Tối đa {opt.drawerMaxPoints}đ</span>
                           </span>
                           <span className="text-sm font-black leading-snug">{opt.word}</span>
-                          <span className="rounded-full bg-slate-950/40 px-2 py-0.5 text-[10px] opacity-85">
+                          <span className="hidden sm:inline rounded-full bg-slate-950/40 px-2 py-0.5 text-[10px] opacity-85">
                             {opt.category}
                           </span>
                         </button>
@@ -627,18 +679,18 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
                         className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400/50 bg-indigo-500/20 px-3.5 py-2 text-xs font-bold text-indigo-100 hover:bg-indigo-500/30 disabled:opacity-50"
                       >
                         <RefreshCw className="h-3.5 w-3.5" />
-                        Đổi 3 từ khác ({priv.rerollsRemaining})
+                        Đổi bộ từ · Còn {priv.rerollsRemaining} lần
                       </button>
                     )}
                   </>
                 ) : (
                   <div className="space-y-2">
                     <Palette className="mx-auto h-10 w-10 animate-pulse text-indigo-400" />
-                    <p className="text-base font-extrabold text-white">
+                    <p className="text-base font-extrabold text-white [overflow-wrap:anywhere]">
                       {drawerSide?.displayName ?? 'Người vẽ'} đang chọn từ khóa...
                     </p>
                     <p className="text-xs text-slate-400">
-                      Chuẩn bị đoán nhanh không dấu để ăn trọn điểm nhé!
+                      Mỗi cụm gạch là một tiếng. Bạn có thể gõ không dấu hoặc viết liền.
                     </p>
                   </div>
                 )}
@@ -647,7 +699,7 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
 
             {/* Lớp công bố đáp án cuối lượt + điểm từng người */}
             {state.phase === 'round_reveal' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-start gap-2.5 overflow-y-auto bg-slate-950/92 p-4 text-center backdrop-blur-sm sm:justify-center sm:p-5">
+              <div className="flex min-h-52 flex-col items-center gap-2.5 bg-slate-950 p-2 text-center sm:min-h-80 sm:p-5">
                 <div className="flex flex-wrap items-center justify-center gap-1.5">
                   <span className="text-[11px] font-bold uppercase tracking-widest text-amber-300">
                     Đáp án lượt {state.turnIndex + 1} (Vòng {state.roundNumber})
@@ -684,10 +736,10 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
                           <span className="truncate font-bold">
                             {r.side.displayName}
                             {isMe ? ' (Bạn)' : ''}
-                            {r.side.isBot ? ' 🤖' : ''}
+                            {r.side.isBot ? ' · Máy' : ''}
                           </span>
                           <span className="shrink-0 rounded-full bg-slate-950/60 px-1.5 py-0.5 text-[10px] text-slate-300">
-                            {r.isDrawer ? '🎨 Họa sĩ' : r.guessed ? '✓ Đoán đúng' : 'Chưa đoán ra'}
+                            {r.isDrawer ? 'Người vẽ' : r.guessed ? 'Đoán đúng' : 'Chưa đoán ra'}
                           </span>
                         </div>
                         <div className="flex shrink-0 items-center gap-2 font-mono">
@@ -706,7 +758,11 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
                 </div>
 
                 {match.status === 'in_progress' && (
-                  <p className="text-[11px] text-slate-400">Chuẩn bị sang lượt tiếp theo...</p>
+                  <p className="text-[11px] text-slate-400">
+                    {state.turnIndex + 1 >= state.playerCount * state.totalRounds
+                      ? 'Đang tổng kết điểm…'
+                      : 'Chuẩn bị sang lượt tiếp theo…'}
+                  </p>
                 )}
               </div>
             )}
@@ -725,7 +781,7 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
                       setColor(swatch);
                       if (tool === 'eraser') setTool('brush');
                     }}
-                    className={`h-6 w-6 rounded-md border transition ${
+                    className={`size-7 rounded-md border transition ${
                       color === swatch && tool !== 'eraser'
                         ? 'scale-110 border-white ring-2 ring-indigo-400'
                         : 'border-slate-600'
@@ -740,7 +796,7 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
                   type="button"
                   onClick={() => setTool('brush')}
                   aria-label="Cọ vẽ"
-                  className={`rounded-lg border p-1.5 ${tool === 'brush' ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200' : 'border-slate-700 text-slate-300'}`}
+                  className={`rounded-lg border p-2 ${tool === 'brush' ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200' : 'border-slate-700 text-slate-300'}`}
                 >
                   <Pencil className="h-4 w-4" />
                 </button>
@@ -748,7 +804,7 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
                   type="button"
                   onClick={() => setTool('fill')}
                   aria-label="Đổ màu"
-                  className={`rounded-lg border p-1.5 ${tool === 'fill' ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200' : 'border-slate-700 text-slate-300'}`}
+                  className={`rounded-lg border p-2 ${tool === 'fill' ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200' : 'border-slate-700 text-slate-300'}`}
                 >
                   <PaintBucket className="h-4 w-4" />
                 </button>
@@ -756,7 +812,7 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
                   type="button"
                   onClick={() => setTool('eraser')}
                   aria-label="Tẩy"
-                  className={`rounded-lg border p-1.5 ${tool === 'eraser' ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200' : 'border-slate-700 text-slate-300'}`}
+                  className={`rounded-lg border p-2 ${tool === 'eraser' ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200' : 'border-slate-700 text-slate-300'}`}
                 >
                   <Eraser className="h-4 w-4" />
                 </button>
@@ -768,7 +824,7 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
                       type="button"
                       aria-label={`Cỡ bút ${sz}`}
                       onClick={() => setBrushSize(sz)}
-                      className={`flex h-7 w-7 items-center justify-center rounded-lg border ${
+                      className={`flex size-8 items-center justify-center rounded-lg border ${
                         brushSize === sz ? 'border-indigo-400 bg-indigo-500/25' : 'border-slate-700'
                       }`}
                     >
@@ -829,9 +885,19 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
                     <span className="truncate font-bold">
                       #{idx + 1} {item.side.displayName}
                       {isMe ? ' (Bạn)' : ''}
-                      {item.side.isBot ? ' 🤖' : ''}
-                      {item.isDrawerNow ? ' 🎨' : ''}
-                      {item.guessed ? ' ✓' : ''}
+                      {item.side.isBot ? ' · Máy' : ''}
+                      {item.isDrawerNow &&
+                        (state.phase === 'choosing_word'
+                          ? ' · Chọn từ'
+                          : state.phase === 'drawing'
+                            ? ' · Đang vẽ'
+                            : ' · Người vẽ')}
+                      {item.guessed && (
+                        <CheckCircle2
+                          aria-label="Đã đoán đúng"
+                          className="inline size-3.5 ml-1 text-emerald-300"
+                        />
+                      )}
                     </span>
                     <span className="flex shrink-0 items-center gap-1.5 font-mono">
                       {item.earned > 0 && (
@@ -847,8 +913,12 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
             </div>
           </div>
 
-          <div className="flex min-h-[240px] flex-1 flex-col rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-            <div className="mb-2 flex-1 space-y-1.5 overflow-y-auto pr-1 text-xs max-h-[260px]">
+          <div className="flex min-h-36 flex-1 flex-col max-lg:order-first lg:min-h-[240px] rounded-xl border border-slate-800 bg-slate-900/70 p-3">
+            <div
+              role="log"
+              aria-label="Tin nhắn trong lượt"
+              className="[overflow-wrap:anywhere] max-lg:order-last mt-2 lg:mt-0 lg:mb-2 flex-1 space-y-1.5 overflow-y-auto overscroll-contain pr-1 text-xs max-h-28 lg:max-h-[260px]"
+            >
               {state.publicChat.map((entry) => {
                 const sender = entry.sideNo
                   ? match.sides.find((s) => s.sideNo === entry.sideNo)?.displayName
@@ -869,7 +939,7 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
                       key={entry.id}
                       className="rounded-lg bg-emerald-500/15 px-2 py-1 font-bold text-emerald-300"
                     >
-                      🎉 {sender ?? 'Người chơi'} {entry.text}
+                      {sender ?? 'Người chơi'} {entry.text}
                     </p>
                   );
                 }
@@ -883,7 +953,7 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
             </div>
 
             {/* Thông báo riêng tư: ĐOÁN GẦN ĐÚNG (chỉ mình người đó thấy, KHÔNG hiện lên chat!) */}
-            {priv?.privateNotice && (
+            {state.phase === 'drawing' && priv?.privateNotice && (
               <p
                 role="status"
                 className={`mb-2 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold ${
@@ -896,39 +966,51 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
               </p>
             )}
 
-            {error && <p className="mb-1 text-[11px] font-semibold text-rose-300">{error}</p>}
+            {error && (
+              <p role="alert" className="mb-1 text-xs font-semibold text-rose-300">
+                {error}
+              </p>
+            )}
 
             {mySide ? (
-              <form onSubmit={handleGuessSubmit} className="flex gap-1.5">
-                <input
-                  type="text"
-                  maxLength={80}
-                  disabled={state.phase !== 'drawing' || match.status !== 'in_progress'}
-                  placeholder={
-                    isDrawer
-                      ? 'Nhập chat (cấm lộ đáp án)...'
-                      : priv?.hasGuessed
-                        ? 'Đã đúng! Chat vui nhé...'
-                        : 'Đoán từ không dấu...'
-                  }
-                  value={guessInput}
-                  onChange={(e) => setGuessInput(e.target.value)}
-                  className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white outline-none focus:border-emerald-400 disabled:opacity-50"
-                />
-                <button
-                  type="submit"
-                  disabled={
-                    isSending ||
-                    state.phase !== 'drawing' ||
-                    match.status !== 'in_progress' ||
-                    !guessInput.trim()
-                  }
-                  aria-label="Gửi đoán từ"
-                  className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-3 text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                </button>
-              </form>
+              state.phase === 'drawing' &&
+              match.status === 'in_progress' && (
+                <form onSubmit={handleGuessSubmit} className="flex gap-1.5">
+                  <input
+                    type="text"
+                    maxLength={80}
+                    aria-label="Câu trả lời hoặc tin nhắn"
+                    placeholder={
+                      isDrawer
+                        ? 'Đừng lộ đáp án nhé…'
+                        : priv?.hasGuessed
+                          ? 'Nhắn cả nhóm…'
+                          : 'Nhập đáp án…'
+                    }
+                    value={guessInput}
+                    autoComplete="off"
+                    spellCheck={false}
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    enterKeyHint="send"
+                    onChange={(e) => setDraft({ turn: currentTurnIndex, text: e.target.value })}
+                    className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-base sm:text-sm text-white outline-none focus:border-emerald-400 disabled:opacity-50"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isSending || !guessInput.trim()}
+                    aria-label={isDrawer || priv?.hasGuessed ? 'Gửi tin nhắn' : 'Gửi đoán từ'}
+                    onMouseDown={(event) => event.preventDefault()}
+                    className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-3 text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                  >
+                    {isSending ? (
+                      <Loader2 className="size-4 animate-spin" />
+                    ) : (
+                      <Send className="size-4" />
+                    )}
+                  </button>
+                </form>
+              )
             ) : (
               <p className="inline-flex items-center justify-center gap-1 text-xs text-indigo-200">
                 <Eye className="h-3.5 w-3.5" /> Đang xem trực tiếp
@@ -947,7 +1029,7 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
               Bảng điểm qua từng vòng ({turnHistory.length} lượt đã công bố)
             </h4>
             <span className="text-[11px] text-slate-400">
-              🎨 Điểm người vẽ · +đ Điểm đoán đúng · Công khai cho cả phòng
+              Điểm từng lượt của người vẽ và người đoán
             </span>
           </div>
 
@@ -1023,7 +1105,7 @@ export const DrawAndGuessBoard = memo(function DrawAndGuessBoard({
                                   : 'font-medium text-slate-500'
                               }
                             >
-                              {wasDrawer ? '🎨 ' : ''}
+                              {wasDrawer ? 'Vẽ · ' : ''}
                               {pts > 0 ? `+${pts}đ` : '0đ'}
                             </span>
                           </td>

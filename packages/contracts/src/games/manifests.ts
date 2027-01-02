@@ -69,9 +69,9 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
   {
     gameKey: 'caro',
     version: '1.0.0',
-    name: 'Cờ Caro 5 Ô',
+    name: 'Cờ Caro',
     description:
-      'Đấu trí 1 chọi 1 trên bàn cờ 15x15 (hoặc 19x19). Có thể mở bàn tay đôi 2 người hoặc giải đấu chia nhánh 4–16 người!',
+      'Luân phiên đặt X và O. Nối 4 hoặc 5 quân theo chiều ngang, dọc hoặc chéo để thắng. Chủ phòng chọn kích thước bàn và số quân cần nối.',
     category: 'board',
     experienceCategory: 'duel_1v1',
     supportedPlayModes: ['head_to_head'],
@@ -114,7 +114,7 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
     version: '1.0.0',
     name: 'Cờ Cá Ngựa',
     description:
-      'Bàn cờ chữ thập 4 màu chuẩn Việt Nam (2–4 người)! Ai cũng chọn 1 trong 4 chuồng màu, tung 1 hoặc 6 để xuất chuồng, không nhảy cóc quân khác, đá ngựa đối phương và xếp đủ ngựa lên ô đích 1→6!',
+      'Chọn màu, tung 1 hoặc 6 để xuất ngựa. Đá ngựa đối thủ về chuồng và đưa đội của bạn vào các ô đích viền vàng trước tiên.',
     category: 'party',
     experienceCategory: 'party_ffa',
     supportedPlayModes: ['head_to_head'],
@@ -148,7 +148,7 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
     version: '1.0.0',
     name: 'Vẽ & Đoán Từ',
     description:
-      'Kho >4.100 từ tiếng Việt & ca dao tục ngữ (>1.100 mục mỗi cấp độ)! Tùy chọn 1–5 vòng, 60/80/100s mỗi lượt: chọn Dễ (100đ), Trung bình (125đ) hoặc Khó (150đ) rồi vẽ cho cả phòng đoán không dấu, công bố đáp án & bảng điểm qua từng vòng.',
+      'Chọn một từ để vẽ cho cả nhóm đoán. Từ càng khó, người vẽ càng có cơ hội ghi nhiều điểm. Chấp nhận câu trả lời có dấu và không dấu.',
     category: 'party',
     experienceCategory: 'party_ffa',
     supportedPlayModes: ['head_to_head'],
@@ -197,7 +197,7 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
     version: '1.0.0',
     name: 'Bài UNO Sắc Màu',
     description:
-      'Đánh bài cùng màu / cùng số cho từ 2 đến 6 người! Đổi chiều, cấm lượt, chồng bài phạt +2/+4 và giành chiến thắng khi đánh hết bài trên tay!',
+      'Đánh lá cùng màu, số hoặc ký hiệu. Dùng lá đặc biệt để đổi chiều, đổi màu hoặc buộc đối thủ rút thêm. Ai hết bài trước thắng.',
     category: 'party',
     experienceCategory: 'party_ffa',
     supportedPlayModes: ['head_to_head'],
@@ -229,7 +229,7 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
       {
         key: 'allowDrawStacking',
         labelVi: 'Cho phép chồng bài phạt (+2 đè +2, +4 đè +2/+4)',
-        hintVi: 'Bật lên để dồn +4, +6, +8 cực kỳ kịch tính!',
+        hintVi: 'Có thể chặn +2 bằng +2 hoặc +4. Chỉ +4 mới chặn được +4.',
         kind: 'boolean',
         defaultValue: true,
       },
@@ -240,7 +240,7 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
     version: '1.0.0',
     name: 'Mèo Nổ Đấu Trí',
     description:
-      'Party thẻ bài sinh tồn 2 đến 5 người! Nhìn trước 3 lá, Tấn công ép đối thủ rút 2 lượt, đập bàn lá "Không!", Gỡ Bom và gài lại Mèo Nổ vào chồng bài!',
+      'Rút bài và tránh Mèo Nổ. Dùng Gỡ bom để thoát hiểm, rồi giấu lại bom vào chồng bài. Người cuối cùng còn trong ván sẽ thắng.',
     category: 'party',
     experienceCategory: 'party_ffa',
     supportedPlayModes: ['head_to_head'],
@@ -260,7 +260,7 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
       {
         key: 'enableNopeCards',
         labelVi: 'Bật lá "Không!" (Nope — 3 giây chặn đòn đối thủ)',
-        hintVi: 'Tắt nếu muốn nhịp đánh bài siêu tốc không chờ chặn đòn.',
+        hintVi: 'Khi bật, người chơi có 3 giây để chặn một hành động.',
         kind: 'boolean',
         defaultValue: true,
       },
@@ -271,7 +271,7 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
     version: '1.0.0',
     name: 'Xếp Hình Trượt Số',
     description:
-      'Trượt các ô số về đúng thứ tự từ 1 đến hết bằng chuột, chạm vuốt hoặc phím mũi tên trong thời gian ngắn nhất!',
+      'Trượt các ô số về đúng thứ tự. Để trống góc dưới bên phải và hoàn thành nhanh nhất có thể.',
     category: 'puzzle',
     experienceCategory: 'elimination',
     supportedPlayModes: ['elimination'],
@@ -314,7 +314,7 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
     version: '1.0.0',
     name: 'Nối Hình Pikachu',
     description:
-      'Tìm và nối các cặp biểu tượng giống nhau với tối đa 2 góc rẽ để dọn sạch bàn chơi nhanh nhất!',
+      'Tìm hai hình giống nhau và nối chúng bằng đường gấp khúc tối đa hai góc rẽ. Dọn sạch bàn để về đích.',
     category: 'puzzle',
     experienceCategory: 'elimination',
     supportedPlayModes: ['elimination'],
@@ -368,7 +368,7 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
     version: '1.0.0',
     name: 'Chim Bay Vượt Ống',
     description:
-      'Chạm màn hình hoặc nhấn phím Cách để giữ chú chim bay qua nhiều cột ống nhất trước khi hết giờ!',
+      'Chạm để vỗ cánh, thả tay để hạ độ cao. Mỗi cặp ống vượt qua được một điểm. Tránh chạm trần và mặt đất.',
     category: 'arcade',
     experienceCategory: 'score_attack',
     supportedPlayModes: ['score_attack'],
@@ -412,7 +412,7 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
     version: '1.0.0',
     name: 'Xếp Gạch Nổ (Block Blast)',
     description:
-      'Đặt 3 khối gạch mỗi lượt lên bàn 8×8 để xóa hàng/cột liên hoàn (Combo Streak) và đua điểm cao nhất với bạn bè!',
+      'Đặt khối để lấp đầy hàng hoặc cột trên bàn 8×8. Xóa nhiều dòng cùng lúc hoặc liên tiếp để nhận điểm thưởng.',
     category: 'arcade',
     experienceCategory: 'score_attack',
     supportedPlayModes: ['score_attack'],
@@ -430,7 +430,7 @@ export const BUILTIN_GAME_MANIFESTS: readonly BuiltinGameManifest[] = [
       {
         key: 'gridSize',
         labelVi: 'Kích thước bàn xếp gạch',
-        hintVi: 'Tất cả người chơi nhận chung chuỗi khay 3 gạch theo seed của vòng đấu.',
+        hintVi: 'Mọi người nhận các khay gạch theo cùng một thứ tự.',
         kind: 'select',
         defaultValue: 8,
         options: [{ value: 8, labelVi: '8 × 8 (Chuẩn Block Blast Arcade)' }],

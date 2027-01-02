@@ -17,18 +17,16 @@ export default function LandingShellPage() {
           <div className="max-w-3xl space-y-5">
             <div className="inline-flex flex-wrap items-center gap-2 rounded-full border border-indigo-400/30 bg-indigo-500/15 px-3.5 py-1 text-xs font-semibold text-indigo-200">
               <Flame className="h-3.5 w-3.5 text-amber-400" />
-              Mở phòng cực nhanh · Vào chơi ngay không cần tạo tài khoản
+              Chơi ngay với biệt danh
             </div>
 
             <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
-              Tổ chức giải đấu <span className="text-indigo-300">Mini-Game</span> cùng bạn bè chỉ
-              trong vài giây
+              Rủ bạn vào phòng, <span className="text-indigo-300">cùng tranh tài</span>
             </h1>
 
             <p className="text-base leading-relaxed text-slate-300 sm:text-lg">
-              Tự tay mở giải <strong>Đối kháng trực tiếp</strong>, <strong>Vượt ải loại dần</strong>{' '}
-              hoặc <strong>Đua điểm cao</strong>. Gửi mã phòng cho cả nhóm cùng vào tranh tài trực
-              tiếp ngay trên trình duyệt!
+              Chọn một trong 9 trò chơi, gửi mã phòng cho bạn bè và bắt đầu ngay trên trình duyệt.
+              Thử đấu Caro, vẽ cho cả nhóm đoán hoặc đua điểm qua nhiều vòng.
             </p>
 
             <div className="flex flex-wrap gap-3 pt-2">
@@ -37,7 +35,7 @@ export default function LandingShellPage() {
                 className="inline-flex items-center gap-2 rounded-xl bg-indigo-500 px-5 py-3 text-sm font-bold text-white shadow-lg shadow-indigo-950/50 transition hover:bg-indigo-400"
               >
                 <PlusCircle className="h-4 w-4" />
-                Tạo giải đấu mới
+                Tạo phòng chơi
                 <ArrowRight className="h-4 w-4" />
               </Link>
 
@@ -55,9 +53,9 @@ export default function LandingShellPage() {
             <div className="flex items-start gap-3">
               <Users className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" />
               <div>
-                <p className="text-sm font-bold text-white">Vào phòng siêu tốc</p>
+                <p className="text-sm font-bold text-white">Vào phòng bằng mã</p>
                 <p className="mt-1 text-xs leading-relaxed text-slate-400">
-                  Bạn bè chỉ cần nhập mã phòng và đặt biệt danh là vào sảnh chờ ngay lập tức.
+                  Nhập mã, chọn biệt danh rồi báo sẵn sàng.
                 </p>
               </div>
             </div>
@@ -65,10 +63,9 @@ export default function LandingShellPage() {
             <div className="flex items-start gap-3">
               <Trophy className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
               <div>
-                <p className="text-sm font-bold text-white">Đấu nhiều vòng kịch tính</p>
+                <p className="text-sm font-bold text-white">Thi đấu nhiều vòng</p>
                 <p className="mt-1 text-xs leading-relaxed text-slate-400">
-                  Tự động xếp bảng điểm, chọn người đi tiếp qua từng vòng cho tới khi tìm ra nhà vô
-                  địch.
+                  Theo dõi bảng điểm và xem ai giành quyền đi tiếp sau mỗi vòng.
                 </p>
               </div>
             </div>
@@ -78,7 +75,7 @@ export default function LandingShellPage() {
               <div>
                 <p className="text-sm font-bold text-white">Công bằng cho mọi người</p>
                 <p className="mt-1 text-xs leading-relaxed text-slate-400">
-                  Mọi nước đi và thời gian về đích đều được chấm tự động, chống ăn gian điểm số.
+                  Máy chủ kiểm tra kết quả và cập nhật thứ hạng sau mỗi vòng.
                 </p>
               </div>
             </div>

@@ -13,7 +13,20 @@ import {
   type MatchView,
   toRingIndex,
 } from '@thanhgaming/contracts';
-import { Dices, Eye, Loader2, Sparkles, Trophy } from 'lucide-react';
+import {
+  Dice1,
+  Dice2,
+  Dice3,
+  Dice4,
+  Dice5,
+  Dice6,
+  Star,
+  Dices,
+  Eye,
+  Loader2,
+  Sparkles,
+  Trophy,
+} from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
 import type { Socket } from 'socket.io-client';
 import { TurnCountdownPill } from '@/features/games/turn-countdown-pill';
@@ -102,19 +115,7 @@ const COLOR_THEMES: Readonly<Record<CoCaNguaColor, ColorTheme>> = {
   },
 };
 
-const DICE_GLYPHS: Readonly<Record<number, string>> = {
-  1: '⚀',
-  2: '⚁',
-  3: '⚂',
-  4: '⚃',
-  5: '⚄',
-  6: '⚅',
-};
-
-const RING_INDEX_BY_COORD = new Map<string, number>();
-CO_CA_NGUA_RING_COORDS.forEach(([r, c], idx) => {
-  RING_INDEX_BY_COORD.set(`${r}:${c}`, idx);
-});
+const diceFaces = [Dices, Dice1, Dice2, Dice3, Dice4, Dice5, Dice6];
 
 const SPAWN_COLOR_BY_RING = new Map<number, CoCaNguaColor>();
 const ENTRANCE_COLOR_BY_RING = new Map<number, CoCaNguaColor>();
@@ -211,6 +212,7 @@ export const CoCaNguaBoard = memo(function CoCaNguaBoard({
 
   if (!state) return null;
 
+  const DiceFace = diceFaces[state.lastDice ?? 0] ?? Dices;
   const activeSideInfo = match.sides.find((s) => s.sideNo === state.activeSide);
   const winnerSideInfo = match.winnerSideNo
     ? match.sides.find((s) => s.sideNo === match.winnerSideNo)
@@ -247,16 +249,16 @@ export const CoCaNguaBoard = memo(function CoCaNguaBoard({
   };
 
   return (
-    <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-950/85 p-3 sm:p-5">
+    <div className="space-y-2 rounded-2xl bg-slate-950/85 p-1 sm:p-4">
       {/* Banner chọn màu chuồng xuất ngựa (luôn mở đủ 4 màu kể cả bàn 2 người) */}
       {state.phase === 'choose_color' && match.status === 'in_progress' && (
-        <div className="space-y-2.5 rounded-2xl border border-indigo-400/50 bg-indigo-500/15 p-4 text-center">
+        <div className="space-y-2.5 rounded-2xl border border-indigo-400/50 bg-indigo-500/15 p-2 text-center">
           <p className="text-sm font-extrabold text-white">
             {isMyTurn
-              ? 'Chọn 1 trong 4 chuồng màu xuất ngựa của bạn!'
+              ? 'Chọn màu cho đội ngựa của bạn'
               : `Đang chờ ${activeSideInfo?.displayName ?? `Người chơi ${state.activeSide}`} chọn chuồng màu...`}
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-2">
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
             {CO_CA_NGUA_COLORS.map((color) => {
               const taken = !state.availableColors.includes(color);
               const theme = COLOR_THEMES[color];
@@ -266,7 +268,7 @@ export const CoCaNguaBoard = memo(function CoCaNguaBoard({
                   type="button"
                   disabled={taken || !isMyTurn || isSending}
                   onClick={() => void dispatchAction({ type: 'choose_color', color })}
-                  className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-extrabold transition ${
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-2 min-h-10 text-xs font-extrabold transition ${
                     taken
                       ? 'cursor-not-allowed border-slate-800 bg-slate-900/50 text-slate-500 line-through'
                       : `${theme.stableBorder} ${theme.badgeBg} ${theme.badgeText} hover:scale-105`
@@ -283,25 +285,25 @@ export const CoCaNguaBoard = memo(function CoCaNguaBoard({
       )}
 
       {/* Bảng thông tin các người chơi */}
-      <div className="grid gap-2.5 sm:grid-cols-2">
+      <div className="grid grid-cols-2 gap-1 sm:gap-2.5">
         {state.players.map((pBoard, idx) => {
           const sideMeta = match.sides.find((s) => s.sideNo === pBoard.sideNo);
           const colorKey: CoCaNguaColor = pBoard.color ?? FALLBACK_COLORS[idx % 4]!;
           const theme = COLOR_THEMES[colorKey];
           const isTurn = match.status === 'in_progress' && state.activeSide === pBoard.sideNo;
           const isSelf = mySide?.sideNo === pBoard.sideNo;
-          const homeCount = pBoard.horses.filter((h) => h >= HOME_START_PROGRESS).length;
+          const homeCount = pBoard.horses.filter((h) => h >= state.minWinningHomeProgress).length;
 
           return (
             <div
               key={pBoard.sideNo}
-              className={`rounded-xl border p-3 transition ${
+              className={`rounded-xl border p-1.5 sm:p-3 transition ${
                 isTurn
                   ? `${theme.ringBorder} bg-slate-900 shadow-sm`
                   : 'border-slate-800 bg-slate-900/50'
               }`}
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-1">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span
                     className={`rounded-lg px-2 py-0.5 text-[11px] font-extrabold ${
@@ -310,11 +312,11 @@ export const CoCaNguaBoard = memo(function CoCaNguaBoard({
                         : 'bg-slate-800 text-slate-300'
                     }`}
                   >
-                    {pBoard.color ? theme.name : 'Chưa chọn màu'}
+                    {pBoard.color ? CO_CA_NGUA_COLOR_LABELS_VI[pBoard.color] : 'Chưa chọn'}
                   </span>
                   <span className="text-xs font-bold text-white sm:text-sm">
                     {sideMeta?.displayName ?? `Người chơi ${pBoard.sideNo}`}
-                    {sideMeta?.isBot ? ' 🤖' : ''}
+                    {sideMeta?.isBot ? ' · Máy' : ''}
                   </span>
                   {isSelf && (
                     <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-bold text-indigo-300">
@@ -329,12 +331,12 @@ export const CoCaNguaBoard = memo(function CoCaNguaBoard({
                   )}
                 </div>
                 <span className="shrink-0 whitespace-nowrap text-xs font-bold text-amber-300">
-                  Về chuồng: {homeCount}/{state.horsesPerPlayer}
+                  Về đích {homeCount}/{state.horsesPerPlayer}
                 </span>
               </div>
 
-              {pBoard.color && (
-                <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+              {pBoard.color && isSelf && state.phase === 'need_move' && isMyTurn && (
+                <div className="mt-2 grid grid-cols-2 gap-1 sm:grid-cols-4">
                   {pBoard.horses.map((prog, tokenIdx) => {
                     const canMoveThis =
                       isMyTurn &&
@@ -359,7 +361,7 @@ export const CoCaNguaBoard = memo(function CoCaNguaBoard({
                         onClick={() =>
                           void dispatchAction({ type: 'move_token', tokenIndex: tokenIdx })
                         }
-                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold transition ${
+                        className={`inline-flex flex-col items-center justify-center min-h-11 rounded-lg border p-0.5 text-[11px] font-bold transition ${
                           canMoveThis
                             ? 'animate-pulse border-emerald-300 bg-emerald-500 text-slate-950 shadow hover:bg-emerald-400'
                             : prog >= state.minWinningHomeProgress
@@ -369,8 +371,8 @@ export const CoCaNguaBoard = memo(function CoCaNguaBoard({
                                 : 'border-slate-700/80 bg-slate-950 text-slate-300'
                         } disabled:cursor-default`}
                       >
-                        <span>🐴#{tokenIdx + 1}</span>
-                        <span className="opacity-85">{statusText}</span>
+                        <span>Ngựa {tokenIdx + 1}</span>
+                        <span className="hidden sm:inline opacity-85">{statusText}</span>
                       </button>
                     );
                   })}
@@ -382,73 +384,76 @@ export const CoCaNguaBoard = memo(function CoCaNguaBoard({
       </div>
 
       {/* Khu vực Xúc xắc & Thông báo lượt */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-500/30 bg-indigo-950/30 px-4 py-3">
-        <div className="flex items-center gap-3">
-          <div
-            className={`flex h-12 w-12 items-center justify-center rounded-xl border border-slate-700 bg-slate-900 text-4xl leading-none text-white transition ${
-              isRollingDice ? 'animate-spin' : ''
-            }`}
-          >
-            {state.lastDice ? (DICE_GLYPHS[state.lastDice] ?? state.lastDice) : '🎲'}
-          </div>
-          <div className="space-y-0.5 text-xs">
-            <p className="font-bold text-indigo-200">{state.lastEventText}</p>
-            <p className="text-[11px] text-slate-400">
-              {match.status === 'completed'
-                ? 'Ván đấu đã kết thúc'
-                : state.phase === 'choose_color'
-                  ? 'Luật chuẩn Việt Nam: chọn 1 trong 4 màu chuồng trên bàn chữ thập'
-                  : `Lượt thứ ${state.turnCount + 1} · Ra 1 hoặc 6 để xuất chuồng & thêm lượt · Không nhảy cóc`}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {match.status === 'completed' ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-4 py-2 text-xs font-extrabold text-amber-200">
-              <Trophy className="h-4 w-4 text-amber-400" />
-              Chiến thắng: {winnerSideInfo?.displayName}!
-            </span>
-          ) : state.phase === 'choose_color' ? null : isMyTurn && state.phase === 'need_roll' ? (
-            <button
-              type="button"
-              disabled={isSending}
-              onClick={() => void dispatchAction({ type: 'roll_dice' })}
-              className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 shadow-lg transition hover:bg-emerald-400 disabled:opacity-50"
+      {(state.phase !== 'choose_color' || match.status === 'completed') && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-500/30 bg-indigo-950/30 px-3 py-2">
+          <div className="flex min-w-36 flex-1 items-center gap-2">
+            <div
+              className={`flex size-10 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-900 text-4xl leading-none text-white transition ${
+                isRollingDice ? 'animate-spin' : ''
+              }`}
             >
-              {isSending ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Dices className="h-4 w-4" />
-              )}
-              Tung Xúc Xắc!
-            </button>
-          ) : isMyTurn && state.phase === 'need_move' ? (
-            <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/50 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-200">
-              <Sparkles className="h-3.5 w-3.5" />
-              Chạm ngựa sáng đèn!
-            </span>
-          ) : mySide ? (
-            <span className="text-xs font-semibold text-slate-400">
-              Đang chờ {activeSideInfo?.displayName ?? 'đối thủ'}...
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 px-3 py-1 text-xs text-indigo-200">
-              <Eye className="h-3.5 w-3.5" />
-              Đang xem
-            </span>
-          )}
+              <DiceFace
+                aria-label={state.lastDice ? `Xúc xắc ${state.lastDice}` : 'Xúc xắc'}
+                className="size-7 text-amber-300"
+              />
+            </div>
+            <div className="space-y-0.5 text-xs">
+              <p className="font-bold text-indigo-200">{state.lastEventText}</p>
+              <p className="text-[11px] text-slate-400">
+                {match.status === 'completed'
+                  ? 'Ván đấu đã kết thúc'
+                  : `Lượt ${state.turnCount + 1} · Ra 1 hoặc 6 để xuất ngựa`}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {match.status === 'completed' ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-4 py-2 text-xs font-extrabold text-amber-200">
+                <Trophy className="h-4 w-4 text-amber-400" />
+                Chiến thắng: {winnerSideInfo?.displayName}!
+              </span>
+            ) : state.phase === 'choose_color' ? null : isMyTurn && state.phase === 'need_roll' ? (
+              <button
+                type="button"
+                disabled={isSending}
+                onClick={() => void dispatchAction({ type: 'roll_dice' })}
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 shadow-lg transition hover:bg-emerald-400 disabled:opacity-50"
+              >
+                {isSending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Dices className="h-4 w-4" />
+                )}
+                Tung xúc xắc
+              </button>
+            ) : isMyTurn && state.phase === 'need_move' ? (
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/50 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-200">
+                <Sparkles className="h-3.5 w-3.5" />
+                Chọn ngựa đang sáng
+              </span>
+            ) : mySide ? (
+              <span className="text-xs font-semibold text-slate-400">
+                Đang chờ {activeSideInfo?.displayName ?? 'đối thủ'}...
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 px-3 py-1 text-xs text-indigo-200">
+                <Eye className="h-3.5 w-3.5" />
+                Đang xem
+              </span>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {actionError && (
         <p className="text-center text-xs font-medium text-rose-300">{actionError}</p>
       )}
 
       {/* Bàn cờ chữ thập 15×15 chuẩn Việt Nam với đủ 4 chuồng xuất ngựa & 4 cầu thang đích 1→6 */}
-      <div className="mx-auto w-full max-w-[500px] overflow-x-auto pb-1">
+      <div className="mx-auto w-full max-w-[500px] pb-1 sm:max-w-[clamp(350px,calc(100svh-440px),500px)]">
         <div
-          className="relative mx-auto grid aspect-square min-w-[340px] grid-cols-15 grid-rows-15 gap-[2px] rounded-2xl border border-slate-700 bg-slate-900 p-1.5"
+          className="relative mx-auto grid aspect-square w-full gap-px sm:gap-[2px] rounded-2xl border border-slate-700 bg-slate-900 p-1.5"
           style={{
             gridTemplateColumns: 'repeat(15, minmax(0, 1fr))',
             gridTemplateRows: 'repeat(15, minmax(0, 1fr))',
@@ -494,7 +499,7 @@ export const CoCaNguaBoard = memo(function CoCaNguaBoard({
                   {sideMeta ? (
                     <>
                       {sideMeta.displayName}
-                      {sideMeta.isBot ? ' 🤖' : ''}
+                      {sideMeta.isBot ? ' · Máy' : ''}
                     </>
                   ) : canPickThisStable ? (
                     <span className="underline">Chọn {CO_CA_NGUA_COLOR_LABELS_VI[color]}!</span>
@@ -562,7 +567,7 @@ export const CoCaNguaBoard = memo(function CoCaNguaBoard({
             className="flex items-center justify-center rounded-md border border-amber-400/60 bg-amber-500/25 text-xs sm:text-sm"
             title="Đích trung tâm"
           >
-            🏆
+            <Trophy className="size-[80%] text-amber-300" />
           </div>
 
           {/* 56 ô đường đua vòng ngoài */}
@@ -610,7 +615,7 @@ export const CoCaNguaBoard = memo(function CoCaNguaBoard({
                 ) : spawnColor ? (
                   <span className="h-1.5 w-1.5 rounded-full bg-white/80" />
                 ) : entranceColor ? (
-                  <span className="text-[8px] font-bold text-white/70">★</span>
+                  <Star className="size-2.5 text-amber-200" />
                 ) : null}
               </div>
             );
@@ -662,9 +667,11 @@ export const CoCaNguaBoard = memo(function CoCaNguaBoard({
 
       {/* Chú thích ngắn gọn */}
       <div className="flex flex-wrap items-center justify-center gap-3 text-[11px] text-slate-400">
-        <span>★ = Cửa lên chuồng đích</span>
+        <span className="inline-flex items-center gap-1">
+          <Star className="size-3 text-amber-200" /> Cửa về đích
+        </span>
         <span>
-          • Xếp đủ {state.horsesPerPlayer} ngựa ở ô đích{' '}
+          Xếp đủ {state.horsesPerPlayer} ngựa ở ô đích{' '}
           <strong className="text-amber-300">
             {state.minWinningHomeProgress - HOME_START_PROGRESS + 1}→6
           </strong>{' '}

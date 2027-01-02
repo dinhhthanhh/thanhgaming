@@ -26,7 +26,7 @@ export type StageResponse = z.infer<typeof StageResponseSchema>;
 
 // Match State (Head-to-Head)
 export const MatchSidePublicSchema = z.object({
-  sideNo: z.number().int().min(1).max(8),
+  sideNo: z.number().int().min(1).max(10),
   playerId: z.string().uuid().nullable(),
   displayName: z.string(),
   isBot: z.boolean().default(false),

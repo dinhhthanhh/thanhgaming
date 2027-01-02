@@ -203,7 +203,7 @@ export function createInitialExplodingKittensState(
     phase: 'turn_play',
     pendingAction: null,
     turnCount: 0,
-    lastEventText: `Đã chia bài xong! Trong chồng bài đang ẩn chứa ${safeCount - 1} quả Mèo Nổ 💣!`,
+    lastEventText: `Đã chia bài. Có ${safeCount - 1} lá Mèo Nổ trong chồng bài.`,
   };
 }
 
@@ -288,7 +288,7 @@ function executeResolvedActionEffect(
       ...state,
       phase: 'turn_play',
       pendingAction: null,
-      lastEventText: `Lá bài của Ghế #${pending.actorSide} đã bị chặn đứng bởi lá KHÔNG! 🛑`,
+      lastEventText: `Lá bài của Ghế #${pending.actorSide} đã bị chặn.`,
     };
   }
 
@@ -304,7 +304,7 @@ function executeResolvedActionEffect(
         ...state.peekedBySide,
         [String(actorSide)]: top3,
       },
-      lastEventText: `Ghế #${actorSide} vừa bí mật nhìn thấu 3 lá đầu chồng bài 🔮!`,
+      lastEventText: `Ghế #${actorSide} vừa xem trước chồng bài.`,
     };
   }
 
@@ -316,7 +316,7 @@ function executeResolvedActionEffect(
       peekedBySide: {},
       phase: 'turn_play',
       pendingAction: null,
-      lastEventText: `Ghế #${actorSide} đã xào tung chồng bài rút 🔀!`,
+      lastEventText: `Ghế #${actorSide} vừa xào lại bài.`,
     };
   }
 
@@ -333,7 +333,7 @@ function executeResolvedActionEffect(
       lastEventText:
         remaining > 0
           ? `Ghế #${actorSide} dùng Bỏ Lượt (còn ${remaining} lượt phải đi)!`
-          : `Ghế #${actorSide} dùng Bỏ Lượt né rút bài thành công 🏃!`,
+          : `Ghế #${actorSide} đã bỏ lượt và không phải rút bài.`,
     };
   }
 
@@ -347,7 +347,7 @@ function executeResolvedActionEffect(
       phase: 'turn_play',
       pendingAction: null,
       turnCount: state.turnCount + 1,
-      lastEventText: `Ghế #${actorSide} tung TẤN CÔNG ⚡! Ghế #${target} phải chịu ${stackedTurns} lượt liên tiếp!`,
+      lastEventText: `Ghế #${actorSide} dùng Tấn công. Ghế #${target} phải chịu ${stackedTurns} lượt liên tiếp!`,
     };
   }
 
@@ -440,8 +440,8 @@ export function applyExplodingKittensAction(
           },
           lastEventText:
             nextCount % 2 === 1
-              ? `Ghế #${sideNo} đập bàn lá KHÔNG! 🛑 (Chờ 3s xem có ai đè Không chồng Không!)`
-              : `Ghế #${sideNo} tung KHÔNG CHỒNG KHÔNG (Vẫn thực thi hiệu ứng!) 🔥`,
+              ? `Ghế #${sideNo} đã chặn. Bạn có 3 giây để chặn lại.`
+              : `Ghế #${sideNo} đã chặn lại. Lá ban đầu có hiệu lực trở lại.`,
         },
       };
     }
@@ -538,7 +538,7 @@ export function applyExplodingKittensAction(
         turnsRemaining: remaining > 0 ? remaining : 1,
         phase: 'turn_play',
         turnCount: state.turnCount + 1,
-        lastEventText: `Ghế #${sideNo} đã bí mật nhét lại Mèo Nổ vào chồng bài 😼! Tới lượt Ghế #${nextActive}.`,
+        lastEventText: `Ghế #${sideNo} đã giấu lại Mèo Nổ. Tới lượt Ghế #${nextActive}.`,
       },
     };
   }
@@ -583,7 +583,7 @@ export function applyExplodingKittensAction(
             hands: { ...state.hands, [String(sideNo)]: hand },
             discardPile: [...state.discardPile, usedDefuse],
             phase: 'awaiting_defuse_insert',
-            lastEventText: `😱 Ghế #${sideNo} bốc trúng MÈO NỔ nhưng kịp tung GỠ BOM 🛠️! Đang chọn chỗ giấu lại bom...`,
+            lastEventText: `Ghế #${sideNo} đã gỡ bom và đang chọn chỗ giấu lại.`,
           },
         };
       }
@@ -609,7 +609,7 @@ export function applyExplodingKittensAction(
             discardPile: nextDiscard,
             turnsRemaining: 0,
             turnCount: state.turnCount + 1,
-            lastEventText: `💥 BÙM!! Ghế #${sideNo} bốc trúng Mèo Nổ không có Gỡ Bom! Ghế #${champion} sống sót cuối cùng và CHIẾN THẮNG! 🏆`,
+            lastEventText: `Ghế #${sideNo} rút trúng Mèo Nổ và hết Gỡ bom. Ghế #${champion} thắng!`,
           },
         };
       }
@@ -630,7 +630,7 @@ export function applyExplodingKittensAction(
           hands: nextHands,
           discardPile: nextDiscard,
           turnCount: state.turnCount + 1,
-          lastEventText: `💥 BÙM!! Ghế #${sideNo} đã nổ tung và rời cuộc chơi! Còn ${nextAlive.length} người sống sót, tới lượt Ghế #${nextActive}.`,
+          lastEventText: `Ghế #${sideNo} rút trúng Mèo Nổ và bị loại. Còn ${nextAlive.length} người sống sót, tới lượt Ghế #${nextActive}.`,
         },
       };
     }
@@ -732,7 +732,7 @@ export function applyExplodingKittensAction(
     phase: 'pending_nope',
     pendingAction: pending,
     lastEventText: state.enableNopeCards
-      ? `Ghế #${sideNo} vừa tung bài — có 3 giây để chặn bằng lá KHÔNG! 🛑`
+      ? `Ghế #${sideNo} vừa ra bài. Bạn có 3 giây để chặn bằng lá Không!`
       : `Ghế #${sideNo} vừa tung bài!`,
   };
 

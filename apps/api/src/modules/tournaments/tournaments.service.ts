@@ -6,7 +6,6 @@ import {
   AdvancementRuleSchema,
   type CreateStageRequest,
   type DrawAndGuessAuthoritativeState,
-  type DrawCanvasCommand,
   type LeaderboardRow,
   type MatchActionRequest,
   type MatchSidePublic,
@@ -31,6 +30,7 @@ import {
   EliminationEngineService,
   computeAdvancementQuota,
 } from '../engines/elimination-engine.service.js';
+import { getBotDrawing, prepareBotPrompt } from '../engines/draw-bot.js';
 import { GameRegistryService } from '../engines/game-registry.service.js';
 import { MatchEngineService } from '../engines/match-engine.service.js';
 import { ScoreEngineService } from '../engines/score-engine.service.js';
@@ -1089,7 +1089,12 @@ export class TournamentsService implements OnModuleDestroy {
       );
     }
     const state = match.sessions[0].authoritativeState as DrawAndGuessAuthoritativeState | null;
-    if (!state || state.phase !== 'drawing' || state.turnIndex !== turnIndex) {
+    if (
+      !state ||
+      state.phase !== 'drawing' ||
+      state.turnIndex !== turnIndex ||
+      (match.sessions[0].turnDeadlineAt && Date.now() >= match.sessions[0].turnDeadlineAt.getTime())
+    ) {
       throw new DomainException(
         'STAGE_INVALID_STATE',
         'Hiện chưa tới lượt vẽ hoặc lượt vẽ đã chuyển.',
@@ -1128,6 +1133,8 @@ export class TournamentsService implements OnModuleDestroy {
   ): Promise<MatchView> {
     assertUuid(matchId);
 
+    const receivedAtMs = Date.now();
+    const isGuess = input.action['type'] === 'submit_guess';
     let txResult:
       | {
           roomId: string;
@@ -1148,6 +1155,11 @@ export class TournamentsService implements OnModuleDestroy {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         txResult = await this.prismaService.db.$transaction(async (tx) => {
+          // Serialize simultaneous guesses on this table before reading its version.
+          // Other tables continue independently, including in a multi-instance API.
+          if (isGuess) {
+            await tx.$queryRaw`SELECT id FROM matches WHERE id = ${matchId}::uuid FOR NO KEY UPDATE`;
+          }
           const match = await tx.match.findUnique({
             where: { id: matchId },
             include: {
@@ -1255,6 +1267,28 @@ export class TournamentsService implements OnModuleDestroy {
             );
           }
 
+          const prevCtx = asRecord(session.privateContext);
+          if (gameKey === 'draw-and-guess' && !options?.isAutoTimeout) {
+            if (session.turnDeadlineAt && receivedAtMs >= session.turnDeadlineAt.getTime()) {
+              throw new DomainException(
+                'STAGE_INVALID_STATE',
+                'Đã hết giờ. Chờ lượt tiếp theo nhé!',
+                HttpStatus.CONFLICT,
+              );
+            }
+            const firstVersion = prevCtx['drawingStartVersion'];
+            if (
+              isGuess &&
+              typeof firstVersion === 'number' &&
+              input.expectedStateVersion < firstVersion
+            ) {
+              throw new DomainException(
+                'MATCH_STATE_VERSION_CONFLICT',
+                'Đã chuyển sang từ mới. Hãy đoán theo bức tranh hiện tại.',
+                HttpStatus.CONFLICT,
+              );
+            }
+          }
           const prevAuthState = session.authoritativeState as {
             phase?: string;
             turnIndex?: number;
@@ -1263,13 +1297,20 @@ export class TournamentsService implements OnModuleDestroy {
 
           const transition = this.matchEngine.validateAndApplyAction({
             gameKey,
-            currentState: session.authoritativeState,
+            currentState:
+              gameKey === 'draw-and-guess' &&
+              actor.player.isBot &&
+              prevAuthState?.phase === 'choosing_word'
+                ? prepareBotPrompt(
+                    session.authoritativeState as unknown as DrawAndGuessAuthoritativeState,
+                  )
+                : session.authoritativeState,
             currentStateVersion: session.stateVersion,
             expectedStateVersion: input.expectedStateVersion,
             actorSideNo: actorSide.sideNo,
             action: input.action,
             allowServerOnlyActions: options?.isAutoTimeout === true,
-            nowMs: Date.now(),
+            nowMs: isGuess ? receivedAtMs : Date.now(),
           });
 
           await tx.gameActionEvent.create({
@@ -1293,7 +1334,6 @@ export class TournamentsService implements OnModuleDestroy {
             ? null
             : (nextSide?.stageParticipantId ?? null);
 
-          const prevCtx = asRecord(session.privateContext);
           const prevAfk = asRecord(prevCtx['afkCounts']);
           const nextAfk = { ...prevAfk };
           if (!options?.isAutoTimeout && !options?.isBotMove) {
@@ -1346,7 +1386,15 @@ export class TournamentsService implements OnModuleDestroy {
             where: { id: session.id, stateVersion: session.stateVersion },
             data: {
               authoritativeState: transition.nextState as Prisma.InputJsonObject,
-              privateContext: { ...prevCtx, afkCounts: nextAfk } as Prisma.InputJsonObject,
+              privateContext: {
+                ...prevCtx,
+                afkCounts: nextAfk,
+                ...(gameKey === 'draw-and-guess' &&
+                prevAuthState?.phase !== 'drawing' &&
+                nextPhase === 'drawing'
+                  ? { drawingStartVersion: transition.nextStateVersion }
+                  : {}),
+              } as Prisma.InputJsonObject,
               stateVersion: transition.nextStateVersion,
               turnStageParticipantId: nextTurnParticipantId,
               turnDeadlineAt: nextTurnDeadlineAt,
@@ -2686,6 +2734,8 @@ export class TournamentsService implements OnModuleDestroy {
       if (!sess.match || sess.match.status !== 'in_progress') continue;
       // Do not execute bot moves while players are still in the 3-2-1 countdown window!
       if (sess.startedAt && sess.startedAt.getTime() > nowMs) continue;
+      // The timeout worker runs in parallel. It owns expired turns, including overdue drawing hints.
+      if (sess.turnDeadlineAt && sess.turnDeadlineAt.getTime() <= nowMs) continue;
       const gameKey = sess.match.stage.gameVersion.game.gameKey;
 
       // During Mèo Nổ pending_nope, non-active bot seats must react (play_nope or pass_nope) immediately
@@ -2748,7 +2798,7 @@ export class TournamentsService implements OnModuleDestroy {
           }
         }
 
-        // If a Bot is drawing and canvas is still empty, emit a playful procedural doodle
+        // Replay a matching sketch once per bot turn, using the regular canvas protocol.
         const drawerSide = sess.match.sides.find((s) => s.sideNo === dgState.drawerSide);
         const drawerPlayer = drawerSide?.stageParticipant?.tournamentParticipant.player;
         if (
@@ -2756,53 +2806,15 @@ export class TournamentsService implements OnModuleDestroy {
           isBotTokenHash(drawerPlayer.guestTokenHash) &&
           this.realtimeBus.getDrawCanvas(sess.match.id).commands.length === 0
         ) {
-          const stageRow = await this.prismaService.db.tournamentStage.findUnique({
-            where: { id: sess.match.stageId },
-            select: { tournament: { select: { roomId: true } } },
-          });
+          const strokes = getBotDrawing(dgState.secretWord);
+          const stageRow = strokes.length
+            ? await this.prismaService.db.tournamentStage.findUnique({
+                where: { id: sess.match.stageId },
+                select: { tournament: { select: { roomId: true } } },
+              })
+            : null;
           if (stageRow) {
-            const doodle: DrawCanvasCommand[] = [
-              {
-                kind: 'stroke',
-                color: '#2563eb',
-                size: 8,
-                tool: 'brush',
-                points: [
-                  [340, 260],
-                  [500, 140],
-                  [660, 260],
-                  [660, 440],
-                  [340, 440],
-                  [340, 260],
-                ],
-              },
-              {
-                kind: 'stroke',
-                color: '#f59e0b',
-                size: 10,
-                tool: 'brush',
-                points: [
-                  [460, 440],
-                  [460, 340],
-                  [540, 340],
-                  [540, 440],
-                ],
-              },
-              {
-                kind: 'stroke',
-                color: '#ef4444',
-                size: 10,
-                tool: 'brush',
-                points: [
-                  [200, 180],
-                  [230, 160],
-                  [260, 180],
-                  [230, 220],
-                  [200, 180],
-                ],
-              },
-            ];
-            for (const cmd of doodle) {
+            for (const cmd of strokes) {
               this.realtimeBus.appendDrawCommand(sess.match.id, dgState.turnIndex, cmd);
               this.realtimeBus.emitToRoom(stageRow.tournament.roomId, 'match:draw:command', {
                 matchId: sess.match.id,

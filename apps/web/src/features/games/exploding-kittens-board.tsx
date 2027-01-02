@@ -1,7 +1,26 @@
 'use client';
 
-import type { EkCard, ExplodingKittensPublicState, MatchView } from '@thanhgaming/contracts';
-import { Bomb, Eye, Loader2, Shield, Trophy } from 'lucide-react';
+import type {
+  EkCard,
+  ExplodingKittensPrivateView,
+  ExplodingKittensPublicState,
+  MatchView,
+} from '@thanhgaming/contracts';
+import {
+  Ban,
+  Cat,
+  Gift,
+  PawPrint,
+  Rainbow,
+  Shuffle,
+  SkipForward,
+  Zap,
+  Bomb,
+  Eye,
+  Loader2,
+  Shield,
+  Trophy,
+} from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
 import type { Socket } from 'socket.io-client';
 import { TurnCountdownPill } from '@/features/games/turn-countdown-pill';
@@ -18,22 +37,22 @@ interface EkBoardProps {
 
 type InsertPreset = 'top' | 'second' | 'middle' | 'bottom';
 
-const KIND_LABEL: Readonly<Record<string, string>> = {
-  exploding_kitten: '💣 Mèo Nổ',
-  defuse: '🛠️ Gỡ Bom',
-  attack: '⚡ Tấn Công',
-  skip: '🏃 Bỏ Lượt',
-  shuffle: '🔀 Xào Bài',
-  see_the_future: '🔮 Nhìn Trước',
-  favor: '🎁 Xin Bài',
-  cat_pair: '🐾 Cặp Mèo (cướp bài)',
-  nope: '🛑 Không!',
-  cat_taco: '🌮 Mèo Taco',
-  cat_rainbow: '🌈 Mèo Cầu Vồng',
-  cat_beard: '🧔 Mèo Râu',
-  cat_melon: '🍉 Mèo Dưa',
-  cat_potato: '🥔 Mèo Khoai',
-};
+const CARD_ART = {
+  exploding_kitten: [Bomb, 'Mèo nổ', 'text-rose-400'],
+  defuse: [Shield, 'Gỡ bom', 'text-emerald-300'],
+  attack: [Zap, 'Tấn công', 'text-amber-300'],
+  skip: [SkipForward, 'Bỏ lượt', 'text-cyan-300'],
+  shuffle: [Shuffle, 'Xào bài', 'text-violet-300'],
+  see_the_future: [Eye, 'Nhìn trước', 'text-indigo-300'],
+  favor: [Gift, 'Xin bài', 'text-pink-300'],
+  cat_pair: [PawPrint, 'Cặp mèo', 'text-amber-300'],
+  nope: [Ban, 'Không!', 'text-rose-400'],
+  cat_taco: [Cat, 'Mèo Taco', 'text-amber-300'],
+  cat_rainbow: [Rainbow, 'Mèo cầu vồng', 'text-fuchsia-300'],
+  cat_beard: [Cat, 'Mèo râu', 'text-blue-300'],
+  cat_melon: [Cat, 'Mèo dưa', 'text-lime-300'],
+  cat_potato: [Cat, 'Mèo khoai', 'text-orange-300'],
+} as const;
 
 const UNPLAYABLE = new Set(['defuse', 'nope', 'exploding_kitten']);
 
@@ -58,11 +77,7 @@ export const ExplodingKittensBoard = memo(function ExplodingKittensBoard({
 
   const state = match.publicState as ExplodingKittensPublicState | null;
   const mySide = viewerId ? (match.sides.find((s) => s.playerId === viewerId) ?? null) : null;
-  const priv = match.myPrivateState as {
-    myHand: EkCard[];
-    peekedTopCards: EkCard[] | null;
-    canPlayNope: boolean;
-  } | null;
+  const priv = match.myPrivateState as unknown as ExplodingKittensPrivateView | null;
 
   const aliveOpponents = useMemo(
     () => (state ? state.aliveSides.filter((s) => s !== mySide?.sideNo) : []),
@@ -86,7 +101,9 @@ export const ExplodingKittensBoard = memo(function ExplodingKittensBoard({
     state.phase === 'turn_play' &&
     state.activeSide === mySide?.sideNo;
   const awaitingMyInsert =
-    state.phase === 'awaiting_defuse_insert' && state.activeSide === mySide?.sideNo;
+    match.status === 'in_progress' &&
+    state.phase === 'awaiting_defuse_insert' &&
+    state.activeSide === mySide?.sideNo;
   const pending = state.phase === 'pending_nope' ? state.pendingAction : null;
   const bombPct =
     state.drawPileCount > 0
@@ -161,15 +178,15 @@ export const ExplodingKittensBoard = memo(function ExplodingKittensBoard({
     : null;
 
   return (
-    <div className="space-y-5 rounded-2xl border border-slate-800 bg-slate-950/80 p-4 sm:p-6">
-      <div className="grid gap-2 sm:grid-cols-3">
+    <div className="space-y-3 rounded-2xl bg-slate-950/80 p-2 sm:p-5">
+      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
         {state.players.map((p) => {
           const side = match.sides.find((s) => s.sideNo === p.sideNo);
           const active = match.status === 'in_progress' && state.activeSide === p.sideNo;
           return (
             <div
               key={p.sideNo}
-              className={`rounded-xl border p-3 text-xs ${
+              className={`rounded-xl border p-2 text-xs ${
                 !p.isAlive
                   ? 'border-rose-900 bg-rose-950/30 opacity-60'
                   : active
@@ -178,13 +195,13 @@ export const ExplodingKittensBoard = memo(function ExplodingKittensBoard({
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-white">
+                <span className="min-w-0 truncate font-bold text-white">
                   {side?.displayName ?? `Ghế ${p.sideNo}`}
-                  {side?.isBot ? ' 🤖' : ''}
+                  {side?.isBot ? ' · Máy' : ''}
                   {mySide?.sideNo === p.sideNo ? ' (Bạn)' : ''}
                 </span>
-                <span className="text-slate-300">
-                  {p.isAlive ? `${p.handCount} lá` : '💥 Đã nổ'}
+                <span className="shrink-0 text-slate-300">
+                  {p.isAlive ? `${p.handCount} lá` : 'Đã bị loại'}
                 </span>
               </div>
               {active && (
@@ -201,26 +218,34 @@ export const ExplodingKittensBoard = memo(function ExplodingKittensBoard({
         })}
       </div>
 
-      <div className="flex flex-wrap items-center justify-center gap-6 text-center text-xs text-slate-400">
+      <div className="flex flex-wrap items-center justify-center gap-3 text-center text-xs text-slate-400">
         <div>
-          <span className="inline-flex h-24 w-16 items-center justify-center rounded-xl border-2 border-slate-600 bg-slate-800 text-lg font-extrabold text-white">
+          <span className="inline-flex h-16 w-12 items-center justify-center rounded-xl border-2 border-slate-600 bg-slate-800 text-lg font-extrabold text-white">
             {state.drawPileCount}
           </span>
-          <p className="mt-1">Chồng bài rút</p>
+          <p className="mt-1">Lá còn lại</p>
         </div>
         <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-rose-200">
           <Bomb className="mx-auto h-5 w-5" />
-          <p className="mt-1 font-bold">Nguy cơ nổ: {bombPct}%</p>
-          <p>{state.bombCountRemaining} quả Mèo Nổ còn trong chồng</p>
+          <p className="mt-1 font-bold">Tỉ lệ bom {bombPct}%</p>
+          <p>
+            {state.bombCountRemaining} bom trong {state.drawPileCount} lá
+          </p>
         </div>
       </div>
 
-      <p className="text-center text-xs font-medium text-indigo-200/90">{state.lastEventText}</p>
+      <p role="status" className="text-center text-xs leading-relaxed font-medium text-indigo-200">
+        {state.lastEventText.replace(
+          /Ghế #(\d+)/g,
+          (label, seat: string) =>
+            match.sides.find((s) => s.sideNo === Number(seat))?.displayName ?? label,
+        )}
+      </p>
 
       {match.status === 'completed' && (
         <div className="flex items-center justify-center gap-2 rounded-full bg-amber-500/20 px-5 py-2 text-sm font-extrabold text-amber-200">
           <Trophy className="h-5 w-5 text-amber-400" />
-          Người sống sót: {winner?.displayName ?? `Ghế ${match.winnerSideNo}`}!
+          {winner ? `${winner.displayName} đã thắng!` : 'Ván đấu đã kết thúc'}
         </div>
       )}
 
@@ -230,7 +255,7 @@ export const ExplodingKittensBoard = memo(function ExplodingKittensBoard({
           <span>
             {match.sides.find((s) => s.sideNo === pending.actorSide)?.displayName ??
               `Ghế #${pending.actorSide}`}{' '}
-            đang tung {KIND_LABEL[pending.actionKind] ?? pending.actionKind}
+            đang tung {CARD_ART[pending.actionKind][1]}
             {pending.nopeCount > 0 ? ` (đã bị Không ×${pending.nopeCount})` : ''}
           </span>
           <TurnCountdownPill
@@ -242,9 +267,9 @@ export const ExplodingKittensBoard = memo(function ExplodingKittensBoard({
               type="button"
               disabled={isSending}
               onClick={() => void send({ type: 'play_nope' })}
-              className="rounded-lg bg-rose-500 px-3 py-1.5 font-extrabold text-white hover:bg-rose-400 disabled:opacity-50"
+              className="min-h-10 rounded-lg bg-rose-500 px-3 py-1.5 font-extrabold text-white hover:bg-rose-400 disabled:opacity-50"
             >
-              🛑 KHÔNG!
+              Chặn bằng lá Không!
             </button>
           )}
           {isEligibleForPendingReaction && (
@@ -254,7 +279,7 @@ export const ExplodingKittensBoard = memo(function ExplodingKittensBoard({
               onClick={() => void send({ type: 'pass_nope' })}
               className="rounded-lg bg-slate-700 px-3 py-1.5 font-bold text-white hover:bg-slate-600 disabled:opacity-50"
             >
-              {alreadyPassedPending ? 'Đã cho qua ✓' : 'Cho qua'}
+              {alreadyPassedPending ? 'Đã cho qua' : 'Cho qua'}
             </button>
           )}
         </div>
@@ -298,7 +323,7 @@ export const ExplodingKittensBoard = memo(function ExplodingKittensBoard({
               }
               className="rounded-lg bg-emerald-500 px-3 py-1.5 font-extrabold text-slate-950 disabled:opacity-50"
             >
-              Giấu bom!
+              Giấu bom
             </button>
           </div>
         </div>
@@ -310,7 +335,7 @@ export const ExplodingKittensBoard = memo(function ExplodingKittensBoard({
             type="button"
             disabled={isSending}
             onClick={() => void send({ type: 'draw_card' })}
-            className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-extrabold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+            className="inline-flex items-center gap-2 min-h-11 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-extrabold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
           >
             {isSending && <Loader2 className="h-4 w-4 animate-spin" />}
             Rút bài &amp; kết thúc lượt
@@ -318,26 +343,39 @@ export const ExplodingKittensBoard = memo(function ExplodingKittensBoard({
         </div>
       )}
 
+      {mySide && match.status === 'in_progress' && !isMyTurn && !pending && !awaitingMyInsert && (
+        <p className="text-center text-xs text-slate-300">
+          {iAmAlive
+            ? 'Đang chờ ' +
+              (match.sides.find((s) => s.sideNo === state.activeSide)?.displayName ??
+                'người chơi tiếp theo')
+            : 'Bạn đã bị loại. Cùng theo dõi phần còn lại của ván nhé!'}
+        </p>
+      )}
       {!mySide && (
         <p className="inline-flex w-full items-center justify-center gap-1.5 text-xs text-indigo-200">
           <Eye className="h-3.5 w-3.5" /> Đang xem trực tiếp
         </p>
       )}
 
-      {error && <p className="text-center text-xs font-semibold text-rose-300">{error}</p>}
+      {error && (
+        <p role="alert" className="text-center text-xs font-semibold text-rose-300">
+          {error}
+        </p>
+      )}
 
       {priv?.peekedTopCards && (
         <div className="rounded-xl border border-indigo-500/40 bg-indigo-500/10 p-3 text-center text-xs text-indigo-100">
-          <p className="font-bold">🔮 3 lá trên cùng (chỉ mình bạn thấy):</p>
+          <p className="font-bold">{priv.peekedTopCards.length} lá trên cùng · Chỉ bạn thấy</p>
           <p className="mt-1">
-            {priv.peekedTopCards.map((c) => KIND_LABEL[c.kind] ?? c.kind).join('  →  ')}
+            {priv.peekedTopCards.map((c) => CARD_ART[c.kind][1]).join('  →  ')}
           </p>
         </div>
       )}
 
       {isMyTurn && aliveOpponents.length > 1 && (
         <div className="flex flex-wrap items-center justify-center gap-2 rounded-xl border border-slate-800 bg-slate-900/60 px-3 py-2 text-xs">
-          <span className="font-semibold text-slate-300">Mục tiêu cướp/xin bài:</span>
+          <span className="font-semibold text-slate-300">Lấy bài của</span>
           {aliveOpponents.map((oppSide) => {
             const sideInfo = match.sides.find((s) => s.sideNo === oppSide);
             const isPicked = effectiveTarget === oppSide;
@@ -353,7 +391,7 @@ export const ExplodingKittensBoard = memo(function ExplodingKittensBoard({
                 }`}
               >
                 {sideInfo?.displayName ?? `Ghế ${oppSide}`}
-                {sideInfo?.isBot ? ' 🤖' : ''}
+                {sideInfo?.isBot ? ' · Máy' : ''}
               </button>
             );
           })}
@@ -361,11 +399,12 @@ export const ExplodingKittensBoard = memo(function ExplodingKittensBoard({
       )}
 
       {priv && iAmAlive && (
-        <div className="flex flex-wrap justify-center gap-2">
+        <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4 lg:grid-cols-6">
           {priv.myHand.map((card) => {
             const isCat = card.kind.startsWith('cat_');
             const sameCount = kindCounts.get(card.kind) ?? 0;
             const hasPair = !isCat || sameCount >= 2;
+            const [Icon, label, tint] = CARD_ART[card.kind];
             const playable = isMyTurn && !UNPLAYABLE.has(card.kind) && hasPair;
             return (
               <button
@@ -376,15 +415,19 @@ export const ExplodingKittensBoard = memo(function ExplodingKittensBoard({
                 title={
                   isCat && !hasPair ? 'Cần 2 lá Mèo giống nhau để đánh cặp cướp bài' : undefined
                 }
-                className={`relative rounded-xl border-2 px-3 py-4 text-xs font-extrabold transition ${
+                className={`relative flex flex-col items-center justify-center gap-1 rounded-xl border-2 px-1 py-2 text-xs font-extrabold transition ${
                   playable
                     ? '-translate-y-1 border-emerald-400 bg-slate-800 text-white hover:-translate-y-2'
                     : 'border-slate-700 bg-slate-900 text-slate-400'
                 } disabled:cursor-default`}
               >
-                {KIND_LABEL[card.kind] ?? card.kind}
+                <Icon className={`size-6 ${tint}`} />
+                <span>{label}</span>
+                {isCat && !hasPair && (
+                  <span className="text-[10px] font-normal">Cần thêm 1 lá</span>
+                )}
                 {isCat && sameCount >= 2 && (
-                  <span className="ml-1.5 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200">
+                  <span className="absolute top-1 right-1 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200">
                     ×{sameCount}
                   </span>
                 )}

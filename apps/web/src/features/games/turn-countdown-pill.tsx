@@ -1,5 +1,6 @@
 'use client';
 
+import { Timer } from 'lucide-react';
 import { memo } from 'react';
 import { useServerCountdownSeconds } from '@/lib/server-clock';
 
@@ -31,7 +32,8 @@ export const TurnCountdownPill = memo(function TurnCountdownPill({
         }`
       }
     >
-      ⏱ {remaining}s{suffix ? ` ${suffix}` : ''}
+      <Timer className="mr-1 inline size-3.5" />
+      {remaining}s{suffix ? ` ${suffix}` : ''}
     </span>
   );
 });

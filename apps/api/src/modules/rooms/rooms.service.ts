@@ -613,17 +613,20 @@ export class RoomsService {
     const { existingActor, input, clientIp } = params;
 
     this.rateLimiter.consumeOrThrow(`room:join:ip:${clientIp}`, 20, 60_000);
+    const preflightRoom = await this.prismaService.db.room.findUnique({
+      where: { roomCode: input.roomCode },
+      select: { id: true, passwordHash: true, maxPlayers: true },
+    });
+
+    // Friends on the same Wi-Fi share an IP. Keep password attempts capped.
+    const joinLimit =
+      preflightRoom && !preflightRoom.passwordHash && preflightRoom.maxPlayers >= 10 ? 10 : 8;
     this.rateLimiter.consumeOrThrow(
       `room:join:code:${clientIp}:${input.roomCode}`,
-      8,
+      joinLimit,
       60_000,
       'Quá nhiều lần thử tham gia mã phòng này, vui lòng chờ 1 phút.',
     );
-
-    const preflightRoom = await this.prismaService.db.room.findUnique({
-      where: { roomCode: input.roomCode },
-      select: { id: true, passwordHash: true, status: true },
-    });
 
     if (!preflightRoom) {
       throw new DomainException(

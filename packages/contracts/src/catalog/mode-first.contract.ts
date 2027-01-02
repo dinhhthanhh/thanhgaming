@@ -33,21 +33,20 @@ export const ROOM_EXPERIENCE_CATEGORIES: readonly RoomExperienceDescriptor[] = [
     category: 'duel_1v1',
     playMode: 'head_to_head',
     defaultFormat: 'one_vs_one',
-    labelVi: 'Đối Kháng 1v1',
+    labelVi: 'Đối kháng 1 chọi 1',
     badgeVi: 'Tay đôi / Chia nhánh',
-    summaryVi:
-      'Đấu trí 1 chọi 1 (như Cờ Caro). Mở bàn nhanh 2 người chơi ngay hoặc mở giải đấu loại trực tiếp 4–16 người!',
-    seatHintVi: 'Bàn 2 ghế hoặc giải đấu nhánh 4 / 8 / 16 người',
+    summaryVi: 'Đấu Caro cùng một người bạn hoặc chia cặp để thi đấu loại trực tiếp.',
+    seatHintVi: 'Bàn 2 người hoặc giải đấu tối đa 32 người',
   },
   {
     category: 'party_ffa',
     playMode: 'head_to_head',
     defaultFormat: 'free_for_all',
-    labelVi: 'Bàn Party Nhiều Người',
-    badgeVi: '2 – 6 người / Có Bot AI',
+    labelVi: 'Chơi theo nhóm',
+    badgeVi: '2–10 người tùy trò chơi',
     summaryVi:
-      'Mở bàn chơi đông người kịch tính như UNO, Mèo Nổ, Cờ Cá Ngựa. Tự chọn số ghế trên bàn, thiếu chân có thể gọi Bot AI vào chiến!',
-    seatHintVi: 'Tùy chỉnh 2 đến 6 ghế theo từng trò chơi + Khán giả xem trực tiếp',
+      'Rủ bạn bè chơi UNO, Mèo Nổ, Cờ Cá Ngựa hoặc Vẽ & Đoán Từ. Có thể thêm người chơi máy khi thiếu bạn.',
+    seatHintVi: 'Từ 2 đến 10 người tùy trò chơi. Khán giả có thể xem trực tiếp.',
   },
   {
     category: 'elimination',
@@ -56,8 +55,8 @@ export const ROOM_EXPERIENCE_CATEGORIES: readonly RoomExperienceDescriptor[] = [
     labelVi: 'Vượt Ải Loại Dần',
     badgeVi: 'Đua tốc độ nhiều vòng',
     summaryVi:
-      'Tất cả cùng giải một đề bài công bằng (Pikachu, Xếp Hình); ai hoàn thành nhanh nhất bước tiếp vào vòng trong!',
-    seatHintVi: 'Từ 2 đến hàng trăm người cùng giải đố đồng loạt',
+      'Đua thời gian với Nối Hình hoặc Trượt Số. Hoàn thành thử thách thật nhanh để giành suất đi tiếp.',
+    seatHintVi: 'Từ 1 đến 100 người cùng giải đố',
   },
   {
     category: 'score_attack',
@@ -103,18 +102,16 @@ export type PlayModeDescriptor = z.infer<typeof PlayModeDescriptorSchema>;
 export const PLAY_MODE_CATALOG: readonly PlayModeDescriptor[] = [
   {
     playMode: 'head_to_head',
-    labelVi: 'Đối kháng & Party Bàn Nhiều Người',
-    summaryVi:
-      'Mở bàn đấu 1v1 (Cờ Caro) hoặc bàn Party 2–6 người (UNO, Mèo Nổ, Cờ Cá Ngựa). Thiếu chân thêm Bot AI, ai vào sau ngồi xem chờ ván mới!',
+    labelVi: 'Đối kháng và chơi nhóm',
+    summaryVi: 'Đấu Caro tay đôi hoặc cùng nhóm bạn chơi UNO, Mèo Nổ, Cờ Cá Ngựa và Vẽ & Đoán Từ.',
     resultModelVi:
       'Phân định thắng / thua trực tiếp trên bàn chơi, lưu tỉ số tích lũy qua nhiều ván liên tiếp.',
-    verificationSummaryVi:
-      'Máy chủ giữ trạng thái bàn chơi & chia bài bí mật riêng từng ghế, chống nhìn trộm bài 100%.',
+    verificationSummaryVi: 'Máy chủ kiểm tra lượt chơi. Chỉ bạn thấy bài trên tay mình.',
     engine: 'MatchEngine',
     expectedStageType: 'head_to_head_bracket',
     typicalFormats: ['one_vs_one', 'free_for_all', 'two_vs_two', 'team_vs_team'],
     roadmapGames: [
-      { gameKey: 'caro', displayName: 'Cờ Caro 5 Ô', formats: ['one_vs_one'], priority: 'P0' },
+      { gameKey: 'caro', displayName: 'Cờ Caro', formats: ['one_vs_one'], priority: 'P0' },
       {
         gameKey: 'uno',
         displayName: 'Bài UNO Sắc Màu (2–6 người)',
@@ -172,9 +169,9 @@ export const PLAY_MODE_CATALOG: readonly PlayModeDescriptor[] = [
     playMode: 'score_attack',
     labelVi: 'Đua điểm cao',
     summaryVi: 'Chơi trong thời gian quy định để săn kỷ lục điểm số cao nhất trên bảng xếp hạng.',
-    resultModelVi: 'Xếp hạng từ cao xuống thấp theo thành tích điểm tốt nhất của bạn.',
+    resultModelVi: 'Chủ phòng chọn cách tính điểm theo lượt tốt nhất hoặc tổng điểm các lượt.',
     verificationSummaryVi:
-      'Hệ thống kiểm tra replay nước đặt / ngưỡng vật lý và tự động chốt bảng vàng khi hết giờ.',
+      'Hệ thống kiểm tra từng nước đặt gạch hoặc tốc độ ghi điểm khi bay, rồi xếp hạng khi hết giờ.',
     engine: 'ScoreEngine',
     expectedStageType: 'score_leaderboard',
     typicalFormats: ['solo'],
@@ -211,8 +208,8 @@ export const ROOM_CREATION_WIZARD_STEPS: readonly WizardStepDescriptor[] = [
   {
     stepNumber: 1,
     key: 'select_play_mode',
-    titleVi: 'Chọn dòng game',
-    descriptionVi: 'Chọn Đối kháng 1v1, Party Nhiều Người, Vượt ải loại dần hoặc Đua điểm cao.',
+    titleVi: 'Chọn kiểu chơi',
+    descriptionVi: 'Chọn Đối kháng 1v1, Chơi theo nhóm, Vượt ải loại dần hoặc Đua điểm cao.',
   },
   {
     stepNumber: 2,
@@ -223,14 +220,14 @@ export const ROOM_CREATION_WIZARD_STEPS: readonly WizardStepDescriptor[] = [
   {
     stepNumber: 3,
     key: 'configure_rules',
-    titleVi: 'Chỉnh số ghế & luật riêng',
-    descriptionVi: 'Tùy chỉnh số ghế trên bàn, thời gian mỗi lượt và luật đặc trưng của game.',
+    titleVi: 'Chọn luật chơi',
+    descriptionVi: 'Chọn thời gian, số lượt và các tùy chọn của trò chơi.',
   },
   {
     stepNumber: 4,
     key: 'room_info_create',
-    titleVi: 'Mở phòng & mời bạn / gọi Bot',
-    descriptionVi: 'Nhận mã phòng gửi bạn bè, mở lên Sảnh công khai hoặc thêm Bot AI chơi ngay.',
+    titleVi: 'Mời bạn vào phòng',
+    descriptionVi: 'Gửi mã phòng cho bạn bè. Khi mọi người đã sẵn sàng, hãy bắt đầu ván đầu tiên.',
   },
 ] as const;
 

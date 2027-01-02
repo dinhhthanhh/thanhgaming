@@ -1,7 +1,7 @@
 # Mini-game Tournament Platform — ThanhGaming Arena (v2.0)
 
 **Phiên bản đặc tả:** 2.0 (Mode-first Architecture + Hidden-State Party Engine + Free Cloud Deploy)  
-**Trạng thái hiện tại:** Milestone M0 → M10 hoàn tất (4 nhóm phòng, 8 trò chơi, Sảnh công khai, Bot AI, Anti-AFK Timer, Âm thanh Web Audio, Biểu cảm nhanh, Bục Vinh Danh Top 3 & Deploy 0đ/tháng)  
+Nền tảng có 4 nhóm phòng, 9 trò chơi, sảnh công khai, bot, đồng hồ lượt và bảng xếp hạng.
 **Production Web:** https://thanhgaming.vercel.app
 
 ---
@@ -20,7 +20,7 @@ thanhgaming/
 │  └─ web/                      # Next.js App Router + Tailwind CSS v4 + Socket.IO Client
 │     └─ src/
 │        ├─ app/                # Routes: /, /auth, /rooms/new, /join, /rooms/[roomId]
-│        ├─ features/           # layout, landing, auth, rooms, games (8 games), tournament
+│        ├─ features/           # layout, landing, auth, rooms, games (9 games), tournament
 │        └─ lib/                # env, supabase-auth, api-client, socket-client, server-clock, sound-effects
 ├─ packages/
 │  └─ contracts/                # Shared Zod schemas, DTOs, Realtime contracts & deterministic game rules
@@ -38,18 +38,23 @@ thanhgaming/
 
 ---
 
-## 2. Tám trò chơi tích hợp sẵn theo 4 trải nghiệm tạo phòng
+## 2. Chín trò chơi tích hợp sẵn theo 4 trải nghiệm tạo phòng
 
 | Trò chơi (`gameKey`) | Tên hiển thị                  | Nhóm tạo phòng (`experienceCategory`) | DB `playMode`  |                 Ghế | Engine & Cơ chế chống gian lận                                                                    |
 | -------------------- | ----------------------------- | ------------------------------------- | -------------- | ------------------: | ------------------------------------------------------------------------------------------------- |
-| `caro`               | **Cờ Caro 5 Ô**               | `duel_1v1`                            | `head_to_head` | 2 (hoặc nhánh 4–16) | `MatchEngine`: bàn 11/15/19×19, turn timer + forfeit sau 2 lượt AFK liên tiếp, Bot AI             |
+| `caro`               | **Cờ Caro**                   | `duel_1v1`                            | `head_to_head` | 2 (nhánh tối đa 32) | `MatchEngine`: nối 4 hoặc 5 quân theo luật phòng, có đồng hồ lượt và Bot AI             |
 | `co-ca-ngua`         | **Cờ Cá Ngựa**                | `party_ffa`                           | `head_to_head` |                 2–4 | `MatchEngine`: xúc xắc server-authoritative, đá ngựa, 1–4 ngựa/chuồng, Bot AI                     |
+| `draw-and-guess`     | **Vẽ & Đoán Từ**              | `party_ffa`                           | `head_to_head` |                2–10 | `MatchEngine` phát từ riêng cho người vẽ, đồng bộ nét vẽ và chấm điểm theo thời gian đoán          |
 | `uno`                | **Bài UNO Sắc Màu**           | `party_ffa`                           | `head_to_head` |                 2–6 | `MatchEngine` (Hidden-State): cộng dồn `+2/+4`, 2p Reverse=Skip, bài riêng qua kênh `player:{id}` |
 | `exploding-kittens`  | **Mèo Nổ Đấu Trí**            | `party_ffa`                           | `head_to_head` |                 2–5 | `MatchEngine` (Hidden-State): Defuse giấu bom, Xem trước 3 lá, cửa sổ 3s chặn _Không!_, cặp mèo   |
 | `sliding-puzzle`     | **Xếp Hình Trượt Số**         | `elimination`                         | `elimination`  |               1–100 | `EliminationEngine`: bàn 3×3/4×4 giải được theo seed, phím Mũi tên/WASD + vuốt cảm ứng            |
 | `pikachu-matching`   | **Nối Hình Pikachu**          | `elimination`                         | `elimination`  |               1–100 | `EliminationEngine`: tia sét SVG nối tối đa 2 góc rẽ, Gợi ý cặp & tự đảo hình khi bế tắc          |
 | `flappy-bird`        | **Chim Bay Vượt Ống**         | `score_attack`                        | `score_attack` |               1–100 | `ScoreEngine`: Canvas HiDPI đồng bộ cột ống theo seed, tự chốt điểm khi chạm `00:00`              |
 | `block-blast`        | **Xếp Gạch Nổ (Block Blast)** | `score_attack`                        | `score_attack` |               1–100 | `ScoreEngine` (Seeded Replay): khay 3 gạch 8×8 công bằng theo seed, combo xóa hàng/cột            |
+
+Mở **Cách chơi** trong phòng để xem luật từng trò. Trên điện thoại, bạn có thể phóng to bàn Caro, vuốt ô số và chạm để đặt khối. Bàn chơi được tải theo trò đã chọn.
+
+Trong **Vẽ & Đoán Từ**, mỗi cụm gạch ứng với một tiếng. Ví dụ, “con mèo” hiển thị `___ ___`. Các cách nhập “con mèo”, “con meo” và “conmeo” đều được chấp nhận. Mức Khó ưu tiên thành ngữ, tục ngữ và ca dao quen thuộc (70%), xen kẽ tình huống vui (30%). Máy chủ chỉ chọn từ kho đi kèm ứng dụng và tránh lặp lại cả những lựa chọn đã bỏ qua.
 
 ### Tính năng nổi bật v2.0
 

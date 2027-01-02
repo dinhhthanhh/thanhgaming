@@ -12,17 +12,15 @@ import {
   hasAnyValidBlockBlastMove,
   previewBlockBlastClear,
 } from '@thanhgaming/contracts';
-import { AlertCircle, Flame, Flag, Loader2, RotateCcw, Sparkles, Trophy } from 'lucide-react';
+import { Flame, Flag, Sparkles, Trophy } from 'lucide-react';
+import { AttemptFeedback, type AttemptFeedbackProps } from './attempt-feedback';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { computeServerRemainingMs } from '@/lib/server-clock';
+import { useScoreDeadline } from './use-score-deadline';
 import { playComboSound, playMoveSound } from '@/lib/sound-effects';
 
-interface BlockBlastGameProps {
+interface BlockBlastGameProps extends AttemptFeedbackProps {
   readonly publicSeed: string;
   readonly deadlineAt?: string | null;
-  readonly isSubmitting: boolean;
-  readonly submitError?: string | null;
-  readonly onRetrySubmit?: () => void;
   readonly onFinishRun: (submission: {
     placements: BlockBlastPlacement[];
     clientDurationMs: number;
@@ -72,15 +70,10 @@ export const BlockBlastGame = memo(function BlockBlastGame({
   const onFinishRunRef = useRef(onFinishRun);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const dragRectRef = useRef<DOMRect | null>(null);
-  const dragSlotRef = useRef<number | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const flashTimerRef = useRef<number | null>(null);
   const [draggingSlot, setDraggingSlot] = useState<number | null>(null);
-  const [dragGhost, setDragGhost] = useState<{
-    readonly x: number;
-    readonly y: number;
-    readonly piece: BlockBlastPiece;
-  } | null>(null);
+  const ghostRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     return () => {
@@ -96,10 +89,6 @@ export const BlockBlastGame = memo(function BlockBlastGame({
   useEffect(() => {
     onFinishRunRef.current = onFinishRun;
   }, [onFinishRun]);
-
-  useEffect(() => {
-    placementsRef.current = placements;
-  }, [placements]);
 
   const currentTray = useMemo(
     () => getBlockBlastTray(publicSeed, trayIndex),
@@ -134,6 +123,8 @@ export const BlockBlastGame = memo(function BlockBlastGame({
   const submitFinal = useCallback((finalPlacements: BlockBlastPlacement[]) => {
     if (submittedRef.current) return;
     submittedRef.current = true;
+    dragCleanupRef.current?.();
+    setDraggingSlot(null);
     setGameOver(true);
     const clientDurationMs =
       startedAtMsRef.current > 0
@@ -145,21 +136,7 @@ export const BlockBlastGame = memo(function BlockBlastGame({
     });
   }, []);
 
-  // Auto-submit just before stage deadline expires
-  useEffect(() => {
-    if (!deadlineAt || gameOver) return;
-    const timer = window.setInterval(() => {
-      if (submittedRef.current) {
-        window.clearInterval(timer);
-        return;
-      }
-      if (computeServerRemainingMs(deadlineAt) <= 400) {
-        window.clearInterval(timer);
-        submitFinal(placementsRef.current);
-      }
-    }, 250);
-    return () => window.clearInterval(timer);
-  }, [deadlineAt, gameOver, submitFinal]);
+  useScoreDeadline(gameOver ? null : deadlineAt, () => submitFinal(placementsRef.current));
 
   const clampCellForPiece = useCallback(
     (piece: BlockBlastPiece | null, row: number, col: number) => {
@@ -202,6 +179,8 @@ export const BlockBlastGame = memo(function BlockBlastGame({
       if (usedSlots.includes(slotIndex)) return;
       const piece = currentTray[slotIndex];
       if (!piece || !canPlaceBlockBlastPiece(board, piece, row, col)) {
+        setHoverCell(null);
+        setToast('Vị trí này bị chặn. Hãy đặt ở vùng trống khác.');
         return;
       }
 
@@ -338,12 +317,13 @@ export const BlockBlastGame = memo(function BlockBlastGame({
     piece: BlockBlastPiece,
     initialX: number,
     initialY: number,
+    pointerId: number,
   ) => {
     if (gameOver || isSubmitting || usedSlots.includes(slotIdx)) return;
     dragCleanupRef.current?.();
     dragRectRef.current = gridRef.current?.getBoundingClientRect() ?? null;
     setSelectedSlot(slotIdx);
-    dragSlotRef.current = slotIdx;
+    setHoverCell(null);
     setDraggingSlot(slotIdx);
     let moved = false;
     const startX = initialX;
@@ -357,33 +337,38 @@ export const BlockBlastGame = memo(function BlockBlastGame({
       dragCleanupRef.current = null;
     };
     const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) > 6) {
         moved = true;
       }
-      if (moved) {
-        setDragGhost({ x: ev.clientX, y: ev.clientY, piece });
+      if (!moved) return;
+      const ghost = ghostRef.current;
+      if (ghost) {
+        const offset =
+          ev.pointerType === 'touch'
+            ? (((dragRectRef.current?.height ?? 0) - 16) * 1.4) / BLOCK_BLAST_GRID_SIZE
+            : 0;
+        ghost.style.transform = `translate3d(${ev.clientX}px, ${ev.clientY - offset}px,0)`;
+        ghost.style.visibility = 'visible';
       }
       const cell = clientPointToCell(ev.clientX, ev.clientY, piece, ev.pointerType);
       setHoverCell((prev) => (prev?.row === cell?.row && prev?.col === cell?.col ? prev : cell));
     };
     const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       const cell = clientPointToCell(ev.clientX, ev.clientY, piece, ev.pointerType);
       cleanup();
-      const droppedSlot = dragSlotRef.current;
-      dragSlotRef.current = null;
       setDraggingSlot(null);
-      setDragGhost(null);
-      if (moved && cell && droppedSlot !== null) {
-        attemptPlace(droppedSlot, cell.row, cell.col);
+      if (moved && cell) {
+        attemptPlace(slotIdx, cell.row, cell.col);
       } else {
         setHoverCell(null);
       }
     };
-    const onCancel = () => {
+    const onCancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       cleanup();
-      dragSlotRef.current = null;
       setDraggingSlot(null);
-      setDragGhost(null);
       setHoverCell(null);
     };
     dragCleanupRef.current = cleanup;
@@ -393,9 +378,9 @@ export const BlockBlastGame = memo(function BlockBlastGame({
   };
 
   return (
-    <div className="mx-auto max-w-md space-y-3 rounded-2xl border border-slate-800 bg-slate-950/85 p-3.5 sm:p-4">
+    <div className="mx-auto max-w-md space-y-3 rounded-2xl border border-slate-800 bg-slate-950/85 p-1.5 sm:p-4">
       {/* Header điểm & combo */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex min-h-10 flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-3 py-1 text-sm font-extrabold text-amber-300">
             <Trophy className="h-4 w-4" />
@@ -411,17 +396,17 @@ export const BlockBlastGame = memo(function BlockBlastGame({
 
         <div className="flex items-center gap-2">
           <span className="text-[11px] font-semibold text-slate-400">
-            Khay #{trayIndex + 1} · {placements.length} nước
+            Khay {trayIndex + 1} · {placements.length} nước
           </span>
           {!gameOver && placements.length > 0 && (
             <button
               type="button"
               disabled={isSubmitting}
               onClick={() => submitFinal(placements)}
-              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+              className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
             >
               <Flag className="h-3 w-3" />
-              Chốt điểm
+              Gửi điểm
             </button>
           )}
         </div>
@@ -491,7 +476,7 @@ export const BlockBlastGame = memo(function BlockBlastGame({
         <p className="text-center text-[11px] text-slate-400">
           Kéo thả khối lên bàn 8×8 hoặc chạm chọn khối rồi bấm vào ô muốn đặt.
         </p>
-        <div className="grid grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-3 gap-1.5">
           {currentTray.map((piece, slotIdx) => {
             const used = usedSlots.includes(slotIdx);
             const selected = activeSlot === slotIdx && !used;
@@ -501,14 +486,18 @@ export const BlockBlastGame = memo(function BlockBlastGame({
               <button
                 key={`${trayIndex}-${slotIdx}`}
                 type="button"
-                disabled={used || gameOver || isSubmitting}
+                aria-pressed={selected}
+                disabled={used || !canFit || gameOver || isSubmitting}
                 aria-label={`Khối ${slotIdx + 1} (${piece.width}×${piece.height})${used ? ' — đã đặt' : !canFit ? ' — chưa đủ chỗ' : ''}`}
                 onPointerDown={(e) => {
                   e.preventDefault();
-                  handlePiecePointerDown(slotIdx, piece, e.clientX, e.clientY);
+                  if (e.isPrimary && e.button === 0)
+                    handlePiecePointerDown(slotIdx, piece, e.clientX, e.clientY, e.pointerId);
                 }}
-                onClick={() => !used && setSelectedSlot(slotIdx)}
-                className={`flex min-h-[78px] cursor-pointer touch-none select-none flex-col items-center justify-center rounded-xl border p-2 transition ${
+                onClick={(e) => {
+                  if (e.detail === 0) setSelectedSlot(slotIdx);
+                }}
+                className={`flex min-h-[78px] cursor-pointer touch-none select-none flex-col items-center justify-center rounded-xl border p-1 sm:p-2 transition ${
                   used
                     ? 'border-slate-800/60 bg-slate-900/30 opacity-25'
                     : selected
@@ -547,69 +536,45 @@ export const BlockBlastGame = memo(function BlockBlastGame({
         </div>
       </div>
 
-      {dragGhost && (
+      {draggingSlot !== null && activePiece && (
         <div
           aria-hidden="true"
-          className="pointer-events-none fixed z-50 -translate-x-1/2 -translate-y-1/2 opacity-85 drop-shadow-2xl"
-          style={{ left: dragGhost.x, top: dragGhost.y }}
+          ref={ghostRef}
+          className="invisible pointer-events-none fixed top-0 left-0 z-50 -translate-x-1/2 -translate-y-1/2 opacity-60 drop-shadow-lg"
         >
           <div
             className="grid gap-1"
             style={{
-              gridTemplateColumns: `repeat(${dragGhost.piece.width}, 28px)`,
-              gridTemplateRows: `repeat(${dragGhost.piece.height}, 28px)`,
+              gridTemplateColumns: `repeat(${activePiece.width}, 28px)`,
+              gridTemplateRows: `repeat(${activePiece.height}, 28px)`,
             }}
           >
-            {Array.from(
-              { length: dragGhost.piece.height * dragGhost.piece.width },
-              (_, cellIdx) => {
-                const pr = Math.floor(cellIdx / dragGhost.piece.width);
-                const pc = cellIdx % dragGhost.piece.width;
-                const filled = dragGhost.piece.cells.some(([cr, cc]) => cr === pr && cc === pc);
-                return (
-                  <span
-                    key={cellIdx}
-                    className={`h-7 w-7 rounded-md border ${
-                      filled
-                        ? (TILE_COLORS[dragGhost.piece.colorIndex] ?? TILE_COLORS[1]!)
-                        : 'border-transparent'
-                    }`}
-                  />
-                );
-              },
-            )}
+            {Array.from({ length: activePiece.height * activePiece.width }, (_, cellIdx) => {
+              const pr = Math.floor(cellIdx / activePiece.width);
+              const pc = cellIdx % activePiece.width;
+              const filled = activePiece.cells.some(([cr, cc]) => cr === pr && cc === pc);
+              return (
+                <span
+                  key={cellIdx}
+                  className={`h-7 w-7 rounded-md border ${
+                    filled
+                      ? (TILE_COLORS[activePiece.colorIndex] ?? TILE_COLORS[1]!)
+                      : 'border-transparent'
+                  }`}
+                />
+              );
+            })}
           </div>
         </div>
       )}
 
-      {gameOver &&
-        (isSubmitting ? (
-          <div className="flex items-center justify-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-500/15 p-3 text-xs font-bold text-indigo-100">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            Đang xác minh chuỗi đặt gạch &amp; lưu {score} điểm...
-          </div>
-        ) : submitError ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/15 p-3 text-xs font-bold text-rose-200">
-            <span className="inline-flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
-              {submitError}
-            </span>
-            {onRetrySubmit && (
-              <button
-                type="button"
-                onClick={onRetrySubmit}
-                className="inline-flex items-center gap-1 rounded-lg bg-rose-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-400"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Thử gửi lại
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="flex items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 p-3 text-xs font-bold text-emerald-200">
-            Đã ghi nhận {score} điểm cho lượt xếp gạch này!
-          </div>
-        ))}
+      {gameOver && (
+        <AttemptFeedback
+          isSubmitting={isSubmitting}
+          submitError={submitError}
+          onRetrySubmit={onRetrySubmit}
+        />
+      )}
     </div>
   );
 });

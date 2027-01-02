@@ -5,6 +5,16 @@ import {
   type RoomReactionEvent,
   type SocketAck,
 } from '@thanhgaming/contracts';
+import {
+  AlarmClock,
+  Bomb,
+  Flame,
+  HandHeart,
+  Laugh,
+  Meh,
+  Trophy,
+  type LucideIcon,
+} from 'lucide-react';
 import { memo, useEffect, useRef, useState } from 'react';
 import type { Socket } from 'socket.io-client';
 import { playReactionSound } from '@/lib/sound-effects';
@@ -16,16 +26,16 @@ interface QuickReactionsBarProps {
 
 const REACTION_OPTIONS: readonly {
   readonly code: QuickReactionCode;
-  readonly emoji: string;
+  readonly Icon: LucideIcon;
   readonly label: string;
 }[] = [
-  { code: 'laugh', emoji: '😂', label: 'Haha' },
-  { code: 'fire', emoji: '🔥', label: 'Quá cháy' },
-  { code: 'shock', emoji: '😱', label: 'Hú hồn' },
-  { code: 'clap', emoji: '👏', label: 'Đỉnh' },
-  { code: 'hurry', emoji: '⏰', label: 'Nhanh lên!' },
-  { code: 'no_boom', emoji: '💣', label: 'Đừng nổ!' },
-  { code: 'gg', emoji: '🏆', label: 'Top 1!' },
+  { code: 'laugh', Icon: Laugh, label: 'Haha' },
+  { code: 'fire', Icon: Flame, label: 'Quá cháy' },
+  { code: 'shock', Icon: Meh, label: 'Hú hồn' },
+  { code: 'clap', Icon: HandHeart, label: 'Đỉnh' },
+  { code: 'hurry', Icon: AlarmClock, label: 'Nhanh lên!' },
+  { code: 'no_boom', Icon: Bomb, label: 'Đừng nổ!' },
+  { code: 'gg', Icon: Trophy, label: 'Top 1!' },
 ];
 
 const REACTION_META = new Map(REACTION_OPTIONS.map((r) => [r.code, r]));
@@ -100,9 +110,9 @@ export const QuickReactionsBar = memo(function QuickReactionsBar({
             return (
               <span
                 key={b.id}
-                className="inline-flex animate-bounce items-center gap-1.5 rounded-full border border-indigo-400/40 bg-slate-900/90 px-3 py-1 text-xs font-bold text-white shadow-md"
+                className="inline-flex items-center gap-1.5 rounded-full border border-indigo-400/40 bg-slate-900/90 px-3 py-1 text-xs font-bold text-white shadow-md"
               >
-                <span className="text-sm">{meta?.emoji ?? '✨'}</span>
+                {meta && <meta.Icon className="size-4 text-indigo-300" />}
                 <span className="text-indigo-200">{b.displayName}:</span>
                 <span>{meta?.label ?? b.code}</span>
               </span>
@@ -112,17 +122,21 @@ export const QuickReactionsBar = memo(function QuickReactionsBar({
       )}
 
       {/* Reaction trigger bar */}
-      <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-slate-800/80 bg-slate-950/60 px-3 py-2">
-        <span className="mr-1 text-[11px] font-semibold text-slate-400">Thả cảm xúc:</span>
+      <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-1.5 rounded-2xl border border-slate-800/80 bg-slate-950/60 px-1 py-2">
+        <span className="mr-1 hidden sm:block text-[11px] font-semibold text-slate-400">
+          Thả cảm xúc:
+        </span>
         {REACTION_OPTIONS.map((opt) => (
           <button
             key={opt.code}
+            aria-label={opt.label}
+            title={opt.label}
             type="button"
             disabled={!socket?.connected || cooldown}
             onClick={() => sendReaction(opt.code)}
-            className="inline-flex items-center gap-1 rounded-xl border border-slate-700/80 bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-slate-200 transition hover:border-indigo-400/60 hover:bg-indigo-500/15 hover:text-white active:scale-95 disabled:opacity-45"
+            className="inline-flex items-center gap-1 rounded-xl border border-slate-700/80 bg-slate-900 justify-center min-h-10 min-w-9 sm:px-2.5 text-[11px] font-bold text-slate-200 transition hover:border-indigo-400/60 hover:bg-indigo-500/15 hover:text-white active:scale-95 disabled:opacity-45"
           >
-            <span>{opt.emoji}</span>
+            <opt.Icon className="size-4 text-indigo-200" />
             <span className="hidden sm:inline">{opt.label}</span>
           </button>
         ))}

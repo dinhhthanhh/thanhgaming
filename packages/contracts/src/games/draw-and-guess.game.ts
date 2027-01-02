@@ -3,7 +3,6 @@ import {
   DRAWER_POINTS_BY_DIFFICULTY,
   DRAW_GUESS_DIFFICULTY_LABELS_VI,
   type DrawGuessDifficulty,
-  type DrawGuessOnlineWordPools,
   type DrawGuessWordOption,
   buildHintRevealOrder,
   classifyVietnameseGuess,
@@ -170,18 +169,19 @@ function enterDrawingPhase(
   category: string,
   nowMs: number,
 ): DrawAndGuessAuthoritativeState {
-  const cleanWord = word.trim().replace(/\s+/g, ' ');
+  const cleanWord = word.normalize('NFC').trim().replace(/\s+/g, ' ');
   const drawerMaxPoints = DRAWER_POINTS_BY_DIFFICULTY[difficulty];
   const hintOrder = buildHintRevealOrder(cleanWord, `${state.seed}:t${state.turnIndex}`);
   const maxHints = computeMaxHintsForWord(cleanWord);
-  const norm = normalizeVietnameseGuess(cleanWord);
-  const used = state.usedWordsNormalized.includes(norm)
-    ? state.usedWordsNormalized
-    : [...state.usedWordsNormalized, norm];
+  // Retire all three choices, even the ones that weren't selected.
+  const used = [
+    ...state.usedWordsNormalized,
+    ...state.wordChoices.map((c) => normalizeVietnameseGuess(c.word)),
+  ];
   const chat = pushChat(state, {
     sideNo: null,
     kind: 'system',
-    text: `Bắt đầu vẽ! Mức độ ${DRAW_GUESS_DIFFICULTY_LABELS_VI[difficulty]} · ${category} (người vẽ tối đa ${drawerMaxPoints}đ).`,
+    text: `${category} · Người vẽ nhận tối đa ${drawerMaxPoints}đ.`,
   });
 
   return {
@@ -228,7 +228,7 @@ function enterRevealPhase(
     drawerSide: state.drawerSide,
     word: answer,
     difficulty: state.difficulty ?? 'easy',
-    category: state.wordCategory ?? 'Từ điển · Cơ bản',
+    category: state.wordCategory ?? 'Hình quen thuộc',
     drawerPoints,
     pointsBySide,
     reasonText,
@@ -259,7 +259,6 @@ export function createInitialDrawAndGuessState(
   playerCount: number,
   seed: string,
   rawConfig?: unknown,
-  onlinePools: DrawGuessOnlineWordPools = {},
 ): DrawAndGuessAuthoritativeState {
   const safeCount = Math.min(10, Math.max(2, Math.floor(playerCount)));
   const cfg = DrawAndGuessConfigSchema.parse(rawConfig ?? {});
@@ -267,7 +266,7 @@ export function createInitialDrawAndGuessState(
   for (let s = 1; s <= safeCount; s += 1) {
     scores[String(s)] = 0;
   }
-  const choices = pickWordChoicesForTurn(`${seed}:turn:0:r0`, [], onlinePools);
+  const choices = pickWordChoicesForTurn(`${seed}:turn:0:r0`, []);
   return {
     playerCount: safeCount,
     totalRounds: cfg.rounds,
@@ -299,7 +298,7 @@ export function createInitialDrawAndGuessState(
         id: 'c0',
         sideNo: null,
         kind: 'system',
-        text: 'Chào mừng tới Vẽ & Đoán Từ! Vòng 1 bắt đầu — mời người vẽ chọn từ trong Từ điển hoặc Ca dao.',
+        text: 'Cùng đoán nhé! Bạn có thể gõ không dấu hoặc viết liền.',
       },
     ],
     privateNotices: {},
@@ -314,7 +313,6 @@ export function applyDrawAndGuessAction(
   actorSideNo: number,
   rawAction: unknown,
   nowMs: number,
-  onlinePools: DrawGuessOnlineWordPools = {},
 ): DrawAndGuessTransitionResult {
   const parsed = DrawAndGuessActionSchema.safeParse(rawAction);
   if (!parsed.success) {
@@ -353,11 +351,13 @@ export function applyDrawAndGuessAction(
       return { ok: false, reason: 'Bạn đã hết lượt đổi từ ở lượt này.' };
     }
     const nextRerolls = state.rerollsRemaining - 1;
-    const currentNorms = state.wordChoices.map((c) => normalizeVietnameseGuess(c.word));
+    const used = [
+      ...state.usedWordsNormalized,
+      ...state.wordChoices.map((c) => normalizeVietnameseGuess(c.word)),
+    ];
     const fresh = pickWordChoicesForTurn(
       `${state.seed}:turn:${state.turnIndex}:reroll:${nextRerolls}`,
-      [...state.usedWordsNormalized, ...currentNorms],
-      onlinePools,
+      used,
     );
     return {
       ok: true,
@@ -367,6 +367,7 @@ export function applyDrawAndGuessAction(
       nextState: {
         ...state,
         wordChoices: fresh,
+        usedWordsNormalized: used,
         rerollsRemaining: nextRerolls,
         lastEventText: `Người vẽ vừa đổi 3 từ khóa mới (còn ${nextRerolls} lần đổi).`,
       },
@@ -385,6 +386,8 @@ export function applyDrawAndGuessAction(
     const matchKind = classifyVietnameseGuess(guessText, state.secretWord);
     const actorKey = String(actorSideNo);
     const alreadyGuessed = state.guessedSides.includes(actorSideNo);
+    const nextNotices = { ...state.privateNotices };
+    delete nextNotices[actorKey];
 
     // Drawer or already-correct guesser cannot leak the answer or close guess into public chat
     if (actorSideNo === state.drawerSide || alreadyGuessed) {
@@ -421,6 +424,7 @@ export function applyDrawAndGuessAction(
         winnerSideNo: null,
         nextState: {
           ...state,
+          privateNotices: nextNotices,
           publicChat: chat.publicChat,
           chatSeq: chat.chatSeq,
         },
@@ -443,7 +447,7 @@ export function applyDrawAndGuessAction(
             [actorKey]: {
               seq: nextNoticeSeq,
               kind: 'close',
-              text: '🔥 Rất gần đúng rồi! Thử sửa lại chút nữa nhé (tin nhắn này chỉ mình bạn thấy).',
+              text: 'Gần đúng rồi! Thử sửa vài chữ nhé. Chỉ bạn thấy tin này.',
             },
           },
         },
@@ -468,8 +472,6 @@ export function applyDrawAndGuessAction(
         ...state.turnPointsEarned,
         [actorKey]: points,
       };
-      const nextNotices = { ...state.privateNotices };
-      delete nextNotices[actorKey];
 
       const chat = pushChat(state, {
         sideNo: actorSideNo,
@@ -526,6 +528,7 @@ export function applyDrawAndGuessAction(
       winnerSideNo: null,
       nextState: {
         ...state,
+        privateNotices: nextNotices,
         publicChat: chat.publicChat,
         chatSeq: chat.chatSeq,
       },
@@ -620,7 +623,6 @@ export function applyDrawAndGuessAction(
   const freshChoices = pickWordChoicesForTurn(
     `${state.seed}:turn:${nextTurnIndex}:r0`,
     state.usedWordsNormalized,
-    onlinePools,
   );
   const chat = pushChat(state, {
     sideNo: null,
@@ -740,8 +742,7 @@ export function chooseDrawGuessBotAction(
   nowMs: number,
 ): Record<string, unknown> | null {
   if (state.phase === 'choosing_word' && botSideNo === state.drawerSide) {
-    const choiceIndex = (state.turnIndex + botSideNo) % 3;
-    return { type: 'choose_word', choiceIndex };
+    return { type: 'choose_word', choiceIndex: 0 };
   }
   if (state.phase === 'drawing' && botSideNo !== state.drawerSide && state.secretWord) {
     if (state.guessedSides.includes(botSideNo)) return null;

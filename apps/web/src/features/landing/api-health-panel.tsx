@@ -59,18 +59,18 @@ export function ApiHealthPanel({ isSupabaseConfigured }: ApiHealthPanelProps) {
           {phase === 'ready' && (
             <span className="inline-flex items-center gap-1 font-semibold text-emerald-300">
               <CheckCircle2 className="h-3.5 w-3.5" />
-              Đang hoạt động mượt mà
+              Đang hoạt động
             </span>
           )}
           {phase === 'degraded' && (
             <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
               <AlertTriangle className="h-3.5 w-3.5" />
-              Đang kết nối lại...
+              Chưa kết nối được
             </span>
           )}
         </span>
 
-        {isSupabaseConfigured && (
+        {isSupabaseConfigured && phase === 'ready' && (
           <span className="hidden text-slate-400 sm:inline">· Lưu lịch sử tài khoản: Sẵn sàng</span>
         )}
       </div>

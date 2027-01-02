@@ -4,9 +4,8 @@ import { SiteHeader } from '@/features/layout/site-header';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'ThanhGaming Arena — Mini-game Tournament Platform',
-  description:
-    'Nền tảng tổ chức giải đấu mini-game đa vòng theo kiến trúc Mode-first (Đối kháng, Loại dần, Thi đấu tính điểm).',
+  title: 'ThanhGaming Arena · Chơi cùng bạn bè',
+  description: 'Mở phòng, gửi mã cho bạn bè và tranh tài trong 9 trò chơi ngay trên trình duyệt.',
 };
 
 export default function RootLayout({

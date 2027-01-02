@@ -415,7 +415,7 @@ export function applyUnoAction(
           discardPile: drawRes.nextDiscardPile,
           phase: 'drew_playable',
           drawnCardIdThisTurn: drawnCard.id,
-          lastEventText: `Ghế #${sideNo} vừa bốc được lá đánh được ngay!`,
+          lastEventText: `Ghế #${sideNo} có thể đánh ngay lá vừa rút.`,
         },
       };
     }
@@ -488,7 +488,7 @@ export function applyUnoAction(
         phase: 'play_or_draw',
         drawnCardIdThisTurn: null,
         turnCount: state.turnCount + 1,
-        lastEventText: `Ghế #${sideNo} đã đánh hết lá bài cuối cùng — CHIẾN THẮNG UNO! 🏆`,
+        lastEventText: `Ghế #${sideNo} đã hết bài và thắng ván này!`,
       },
     };
   }
@@ -503,7 +503,7 @@ export function applyUnoAction(
     if (state.playerCount === 2) {
       // Official 2-player rule: Reverse acts like Skip!
       nextSide = sideNo;
-      eventText = `Ghế #${sideNo} đánh Đổi Chiều (2 người = Mất lượt đối thủ, được đánh tiếp!)${unoShout}`;
+      eventText = `Ghế #${sideNo} đánh Đảo chiều và được đi tiếp.${unoShout}`;
     } else {
       nextDirection = state.direction === 1 ? -1 : 1;
       nextSide = advanceSide(sideNo, state.playerCount, nextDirection, 1);

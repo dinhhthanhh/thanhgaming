@@ -63,6 +63,8 @@
 
 `playMode` is mandatory. `maxPlayers` is optional; when omitted, the backend derives the game ceiling automatically (`manifest.maxPlayers`, e.g., `4` for Cờ Cá Ngựa, `10` for Vẽ & Đoán Từ, `2` for single-table Caro / `32` for Caro bracket, `100` for solo modes). When provided explicitly, server validates game bounds. Password is hashed with Argon2id.
 
+The join limit is 20 attempts per IP per minute across all rooms. For a single code the limit is 8 attempts per IP per minute, or 10 for rooms with at least 10 seats and no password.
+
 ## 5. Game catalog response
 
 Each item exposes only public fields:
@@ -108,6 +110,10 @@ Do not expose answer keys, private seed, validation secrets or hidden card/board
 Backend validates `stageType` and `participantFormat` against the tournament playMode and game manifest. Reject incompatible combinations with `422 GAME_MODE_INCOMPATIBLE` or `422 PARTICIPANT_FORMAT_UNSUPPORTED`.
 
 ## 7. Head-to-head action API
+
+Draw & Guess accepts concurrent guesses for versions in the current drawing phase up to its deadline. A previous turn or a future version is rejected. Scoring uses the server receipt time.
+
+Match snapshots use one-based `sides[].sideNo` values from 1 through 10. Each game enforces its own smaller limit where applicable.
 
 `POST /matches/{matchId}/actions` is an optional fallback/debug path; the primary live path is Socket.IO `match:action`.
 

@@ -7,6 +7,7 @@ import {
   HOME_START_PROGRESS,
   TRACK_LEN,
   VIETNAMESE_CA_DAO_HARD_WORDS,
+  VIETNAMESE_SCENE_WORDS,
   VIETNAMESE_EASY_WORDS,
   VIETNAMESE_MEDIUM_WORDS,
   applyCoCaNguaAction,
@@ -109,6 +110,9 @@ describe('M12 — Vẽ & Đoán Từ (unlimited words, hints, diacritic-free & c
   it('supports diacritic-free Vietnamese exact matching, close guesses, and capped progressive hints', () => {
     expect(normalizeVietnameseGuess('Đàn Guitar!')).toBe('dan guitar');
     expect(classifyVietnameseGuess('con meo', 'con mèo')).toBe('exact');
+    expect(classifyVietnameseGuess('CONMEO', 'con mèo')).toBe('exact');
+    expect(classifyVietnameseGuess('      gauTruc thaDIEU', 'gấu trúc thả diều')).toBe('exact');
+    expect(classifyVietnameseGuess('gấu trúc'.normalize('NFD'), 'gấu trúc')).toBe('exact');
     expect(classifyVietnameseGuess('con mo', 'con mèo')).toBe('close');
     expect(classifyVietnameseGuess('tra sua', 'uống trà sữa')).toBe('close');
     expect(classifyVietnameseGuess('dan gay tai', 'đàn gảy tai trâu')).toBe('close');
@@ -132,8 +136,10 @@ describe('M12 — Vẽ & Đoán Từ (unlimited words, hints, diacritic-free & c
       expect(choices[1].drawerMaxPoints).toBe(125);
       expect(choices[2].difficulty).toBe('hard');
       expect(choices[2].drawerMaxPoints).toBe(150);
-      expect(choices[2].category).toBe('Ca dao / Thành ngữ');
-      expect(VIETNAMESE_CA_DAO_HARD_WORDS.includes(choices[2].word)).toBe(true);
+      const isScene = choices[2].category === 'Tình huống vui';
+      expect(isScene ? VIETNAMESE_SCENE_WORDS : VIETNAMESE_CA_DAO_HARD_WORDS).toContain(
+        choices[2].word,
+      );
       for (const opt of choices) {
         const norm = normalizeVietnameseGuess(opt.word);
         expect(used.includes(norm)).toBe(false);
@@ -176,7 +182,7 @@ describe('M12 — Vẽ & Đoán Từ (unlimited words, hints, diacritic-free & c
     expect(startRes.ok).toBe(true);
     if (!startRes.ok) return;
     state = startRes.nextState;
-    expect(state.wordCategory).toBe('Ca dao / Thành ngữ');
+    expect(state.wordCategory).toBe(state.wordChoices[2].category);
 
     // Player 2 sends a CLOSE guess -> NOT visible in publicChat, private notice only!
     const closeGuess = hardNorm.slice(0, -1);
@@ -255,15 +261,59 @@ describe('M12 — Vẽ & Đoán Từ (unlimited words, hints, diacritic-free & c
     expect(timeoutRes.nextState.turnHistory[1]?.pointsBySide).toEqual({ '1': 0, '2': 0, '3': 0 });
   });
 
+  it('keeps the tiers distinct and favors familiar sayings in the hard slot', () => {
+    expect(VIETNAMESE_EASY_WORDS).toContain('con mèo');
+    expect(VIETNAMESE_EASY_WORDS.every((w) => w.split(' ').length <= 3)).toBe(true);
+    expect(VIETNAMESE_MEDIUM_WORDS).toContain('đánh cầu lông');
+    expect(VIETNAMESE_CA_DAO_HARD_WORDS).toContain('ếch ngồi đáy giếng');
+    expect(VIETNAMESE_SCENE_WORDS).toContain('gấu trúc thả diều');
+    const hard = Array.from({ length: 500 }, (_, i) => pickWordChoicesForTurn('pool-' + i, [])[2]);
+    const sayings = hard.filter((w) => VIETNAMESE_CA_DAO_HARD_WORDS.includes(w.word));
+    expect(sayings.length).toBeGreaterThan(250);
+    expect(sayings.length).toBeLessThan(450);
+    expect(hard).toEqual(
+      Array.from({ length: 500 }, (_, i) => pickWordChoicesForTurn('pool-' + i, [])[2]),
+    );
+  });
+
+  it('never repeats any offered answer in a 10-player, 5-round match with every reroll', () => {
+    let state = createInitialDrawAndGuessState(10, 'full-room', { rounds: 5 });
+    const seen = new Set<string>();
+    function act(action: Record<string, unknown>) {
+      const result = applyDrawAndGuessAction(state, state.drawerSide, action, 1000);
+      if (!result.ok) throw new Error(result.reason);
+      state = result.nextState;
+      return result.finished;
+    }
+    for (let t = 0; t < 50; t++) {
+      for (let roll = 0; roll < 4; roll++) {
+        if (roll) act({ type: 'reroll_words' });
+        for (const opt of state.wordChoices) {
+          const key = normalizeVietnameseGuess(opt.word).replaceAll(' ', '');
+          expect(seen.has(key)).toBe(false);
+          seen.add(key);
+        }
+      }
+      act({ type: 'choose_word', choiceIndex: t % 3 });
+      act({ type: 'advance_phase' });
+      expect(act({ type: 'advance_phase' })).toBe(t === 49);
+    }
+    expect(seen.size).toBe(600);
+  });
+
   it('ships >1,000 clean, unique, family-friendly entries per difficulty tier and 1–5 rounds / 60-80-100s setup options', () => {
     expect(VIETNAMESE_EASY_WORDS.length).toBeGreaterThan(1000);
     expect(VIETNAMESE_MEDIUM_WORDS.length).toBeGreaterThan(1000);
-    expect(VIETNAMESE_CA_DAO_HARD_WORDS.length).toBeGreaterThan(1000);
+    expect(VIETNAMESE_CA_DAO_HARD_WORDS.length).toBeGreaterThanOrEqual(200);
+    expect(VIETNAMESE_CA_DAO_HARD_WORDS.length + VIETNAMESE_SCENE_WORDS.length).toBeGreaterThan(
+      1100,
+    );
 
     const allEntries = [
       ...VIETNAMESE_EASY_WORDS,
       ...VIETNAMESE_MEDIUM_WORDS,
       ...VIETNAMESE_CA_DAO_HARD_WORDS,
+      ...VIETNAMESE_SCENE_WORDS,
     ];
     const cleanLowerViRegex =
       /^[a-zàáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ\s]+$/;
@@ -273,7 +323,8 @@ describe('M12 — Vẽ & Đoán Từ (unlimited words, hints, diacritic-free & c
       expect(entry).toBe(entry.toLowerCase().trim());
       expect(entry).toMatch(cleanLowerViRegex);
       expect(isFamilyFriendlyVietnameseWord(entry)).toBe(true);
-      const norm = normalizeVietnameseGuess(entry);
+      expect(entry).toBe(entry.normalize('NFC').replace(/\s+/g, ' '));
+      const norm = normalizeVietnameseGuess(entry).replaceAll(' ', '');
       expect(norm.length).toBeGreaterThan(0);
       expect(seen.has(norm)).toBe(false);
       seen.add(norm);

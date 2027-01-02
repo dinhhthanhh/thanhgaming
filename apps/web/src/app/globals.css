@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import 'tailwindcss';
 
 :root {
   color-scheme: dark;
@@ -7,7 +7,7 @@
 body {
   font-family:
     Inter,
-    "Segoe UI",
+    'Segoe UI',
     Roboto,
     -apple-system,
     BlinkMacSystemFont,
@@ -29,5 +29,42 @@ body {
 }
 
 .tg-confetti-piece {
-  animation: tg-confetti-fall 2.6s ease-in infinite;
+  animation: tg-confetti-fall 2.6s ease-in 2 both;
+}
+
+button:enabled,
+summary {
+  cursor: pointer;
+}
+:focus-visible {
+  outline: 2px solid #67e8f9;
+  outline-offset: 3px;
+}
+/* Keep focus on the board when mobile browsers open the keyboard. */
+@media (pointer: coarse) {
+  input:not([type='checkbox'], [type='radio'], [type='range']),
+  textarea,
+  select {
+    font-size: max(1rem, 16px);
+  }
+  button:enabled,
+  summary {
+    touch-action: manipulation;
+  }
+  button.touch-none {
+    touch-action: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tg-confetti-piece {
+    display: none;
+  }
+  .animate-bounce,
+  .animate-spin,
+  .animate-pulse {
+    animation: none;
+  }
+  button {
+    transition: none;
+  }
 }

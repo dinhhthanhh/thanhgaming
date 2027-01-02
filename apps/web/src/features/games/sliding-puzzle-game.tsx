@@ -6,16 +6,14 @@ import {
   isSlidingPuzzleSolved,
   slideTileIfValid,
 } from '@thanhgaming/contracts';
-import { AlertCircle, CheckCircle2, Loader2, RotateCcw } from 'lucide-react';
+import { AlertCircle, RotateCcw } from 'lucide-react';
+import { AttemptFeedback, type AttemptFeedbackProps } from './attempt-feedback';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { playComboSound, playMoveSound } from '@/lib/sound-effects';
 
-interface SlidingPuzzleGameProps {
+interface SlidingPuzzleGameProps extends AttemptFeedbackProps {
   readonly seed: string;
   readonly config: Record<string, unknown>;
-  readonly isSubmitting: boolean;
-  readonly submitError?: string | null;
-  readonly onRetrySubmit?: () => void;
   readonly onComplete: (submission: { moves: number[] }) => void;
 }
 
@@ -87,6 +85,8 @@ export const SlidingPuzzleGame = memo(function SlidingPuzzleGame({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
+      if (e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || target?.isContentEditable)
+        return;
       if (
         target &&
         (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
@@ -118,7 +118,7 @@ export const SlidingPuzzleGame = memo(function SlidingPuzzleGame({
   };
 
   return (
-    <div className="mx-auto max-w-sm space-y-4 rounded-2xl border border-slate-800 bg-slate-950/80 p-5">
+    <div className="mx-auto max-w-sm space-y-4 rounded-2xl border border-slate-800 bg-slate-950/80 p-2.5 sm:p-4">
       <div className="flex items-center justify-between text-xs">
         <span className="font-semibold text-slate-300">
           Số bước trượt: <strong className="text-indigo-300">{moves.length}</strong>
@@ -127,7 +127,7 @@ export const SlidingPuzzleGame = memo(function SlidingPuzzleGame({
           <button
             type="button"
             onClick={handleReset}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-300 hover:bg-slate-800"
+            className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-300 hover:bg-slate-800"
           >
             <RotateCcw className="h-3 w-3" />
             Xếp lại từ đầu
@@ -136,8 +136,8 @@ export const SlidingPuzzleGame = memo(function SlidingPuzzleGame({
       </div>
 
       <p className="text-xs text-slate-400">
-        Chạm ô số, <strong>vuốt màn hình</strong> hoặc nhấn <strong>phím Mũi tên / WASD</strong> để
-        trượt về thứ tự 1 → {initialBoard.gridSize * initialBoard.gridSize - 1}.
+        Xếp từ 1 đến {initialBoard.gridSize ** 2 - 1}. Chạm ô cạnh khoảng trống hoặc vuốt để trượt.{' '}
+        <strong className="text-emerald-300">Ô xanh ngọc</strong> đã đúng vị trí.
       </p>
 
       {!solved && moves.length >= SLIDING_PUZZLE_MAX_MOVES - 200 && (
@@ -149,7 +149,14 @@ export const SlidingPuzzleGame = memo(function SlidingPuzzleGame({
       )}
 
       <div
+        onTouchCancel={() => {
+          touchStartRef.current = null;
+        }}
         onTouchStart={(e) => {
+          if (e.touches.length !== 1) {
+            touchStartRef.current = null;
+            return;
+          }
           const t = e.touches[0];
           if (t) touchStartRef.current = { x: t.clientX, y: t.clientY };
         }}
@@ -161,13 +168,14 @@ export const SlidingPuzzleGame = memo(function SlidingPuzzleGame({
           const dx = t.clientX - start.x;
           const dy = t.clientY - start.y;
           if (Math.max(Math.abs(dx), Math.abs(dy)) < 28) return;
+          if (e.cancelable) e.preventDefault();
           if (Math.abs(dx) > Math.abs(dy)) {
             slideByDirection(dx > 0 ? 'right' : 'left');
           } else {
             slideByDirection(dy > 0 ? 'down' : 'up');
           }
         }}
-        className="grid touch-none select-none gap-2.5 rounded-2xl bg-slate-900 p-3"
+        className="grid touch-none select-none gap-1.5 rounded-2xl bg-slate-900 p-2 sm:gap-2.5"
         style={{
           gridTemplateColumns: `repeat(${initialBoard.gridSize}, minmax(0, 1fr))`,
         }}
@@ -182,12 +190,13 @@ export const SlidingPuzzleGame = memo(function SlidingPuzzleGame({
             <button
               key={`tile-${val}`}
               type="button"
-              disabled={solved || isSubmitting}
+              disabled={solved || isSubmitting || moves.length >= SLIDING_PUZZLE_MAX_MOVES}
               onClick={() => handleTilePress(val)}
-              className={`flex aspect-square items-center justify-center rounded-xl text-xl font-extrabold shadow-md transition active:scale-95 ${
+              aria-label={`Ô số ${val}${val === idx + 1 ? ', đúng vị trí' : ''}`}
+              className={`flex aspect-square items-center justify-center rounded-xl text-2xl font-extrabold tabular-nums shadow-sm transition active:scale-95 ${
                 val === idx + 1
-                  ? 'border border-emerald-500/40 bg-emerald-500/20 text-emerald-200'
-                  : 'border border-indigo-400/30 bg-indigo-500/20 text-white hover:bg-indigo-500/30'
+                  ? 'border-b-4 border-emerald-700 bg-emerald-300 text-emerald-950'
+                  : 'border-b-4 border-indigo-800 bg-indigo-500 text-white hover:bg-indigo-400'
               }`}
             >
               {val}
@@ -196,35 +205,13 @@ export const SlidingPuzzleGame = memo(function SlidingPuzzleGame({
         )}
       </div>
 
-      {solved &&
-        (isSubmitting ? (
-          <div className="flex items-center justify-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-500/15 p-3 text-sm font-bold text-indigo-100">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            Đang gửi kết quả hoàn thành...
-          </div>
-        ) : submitError ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/15 p-3 text-xs font-bold text-rose-200">
-            <span className="inline-flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
-              {submitError}
-            </span>
-            {onRetrySubmit && (
-              <button
-                type="button"
-                onClick={onRetrySubmit}
-                className="inline-flex items-center gap-1 rounded-lg bg-rose-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-400"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Thử gửi lại
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="flex items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 p-3 text-sm font-bold text-emerald-200">
-            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-            Tuyệt vời! Bạn đã xếp xong trong {moves.length} bước!
-          </div>
-        ))}
+      {solved && (
+        <AttemptFeedback
+          isSubmitting={isSubmitting}
+          submitError={submitError}
+          onRetrySubmit={onRetrySubmit}
+        />
+      )}
     </div>
   );
 });

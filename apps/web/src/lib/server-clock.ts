@@ -33,6 +33,17 @@ export function computeServerRemainingMs(
   return Math.max(0, deadlineMs - getEstimatedServerNowMs(clientNowMs));
 }
 
+// Only rerender the arena when play opens or closes, not on every clock tick.
+export function useServerTimeReached(target: string | null | undefined): boolean {
+  const [reached, setReached] = useState<string | null>(null);
+  useEffect(() => {
+    if (!target || target === reached) return;
+    const timer = window.setTimeout(() => setReached(target), computeServerRemainingMs(target));
+    return () => window.clearTimeout(timer);
+  }, [target, reached]);
+  return Boolean(target && (target === reached || computeServerRemainingMs(target) === 0));
+}
+
 export function useServerCountdownSeconds(deadlineIso: string | null | undefined): number {
   const [entry, setEntry] = useState<{
     readonly deadline: string;

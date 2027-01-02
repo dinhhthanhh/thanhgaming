@@ -57,9 +57,7 @@ export function ModeFirstExplorer() {
       <div className="grid gap-5 rounded-2xl border border-slate-800 bg-slate-900/70 p-5 sm:p-6 lg:grid-cols-12">
         <div className="flex flex-col justify-between space-y-4 lg:col-span-7">
           <div className="space-y-3">
-            <h3 className="text-lg font-bold text-white">
-              Cách tính thắng thua — {activeDescriptor.labelVi}
-            </h3>
+            <h3 className="text-lg font-bold text-white">Kết quả {activeDescriptor.labelVi}</h3>
             <p className="text-sm leading-relaxed text-slate-300">
               {activeDescriptor.resultModelVi}
             </p>
@@ -77,14 +75,20 @@ export function ModeFirstExplorer() {
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             <div className="flex flex-wrap gap-2">
-              {activeDescriptor.typicalFormats.map((fmt) => (
-                <span
-                  key={fmt}
-                  className="rounded-lg border border-slate-700/80 bg-slate-800/80 px-2.5 py-1 text-xs font-medium text-slate-200"
-                >
-                  {PARTICIPANT_FORMAT_LABELS[fmt]}
-                </span>
-              ))}
+              {activeDescriptor.typicalFormats
+                .filter((fmt) =>
+                  activeDescriptor.roadmapGames.some(
+                    (g) => g.priority === 'P0' && g.formats.includes(fmt),
+                  ),
+                )
+                .map((fmt) => (
+                  <span
+                    key={fmt}
+                    className="rounded-lg border border-slate-700/80 bg-slate-800/80 px-2.5 py-1 text-xs font-medium text-slate-200"
+                  >
+                    {PARTICIPANT_FORMAT_LABELS[fmt]}
+                  </span>
+                ))}
             </div>
 
             <Link
@@ -113,9 +117,9 @@ export function ModeFirstExplorer() {
                 {game.priority === 'P0' ? (
                   <Link
                     href={`/rooms/new?mode=${activeDescriptor.playMode}&game=${game.gameKey}`}
-                    className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-3 py-1 text-[11px] font-extrabold text-emerald-300 transition hover:bg-emerald-500 hover:text-slate-950"
+                    className="inline-flex min-h-10 shrink-0 items-center gap-1 rounded-full bg-emerald-500/20 px-3 py-1 text-[11px] font-extrabold text-emerald-300 transition hover:bg-emerald-500 hover:text-slate-950"
                   >
-                    Mở bàn ngay
+                    Tạo phòng
                     <ArrowRight className="h-3 w-3" />
                   </Link>
                 ) : (

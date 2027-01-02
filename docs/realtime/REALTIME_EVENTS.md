@@ -177,7 +177,9 @@ Ack lỗi:
 5. Invalid actions receive `match:action:rejected`; stale clients must fetch the latest snapshot.
 6. Server determines win/draw/forfeit; never accept client-supplied winner or final board as authoritative.
 
-Hidden information must be filtered per recipient. For example, UNO hand cards, Mèo Nổ hands/peeks, or Draw & Guess secret words/close-guess notices must not be broadcast in a public room event.
+For `submit_guess`, other players may have answered since the client’s last snapshot. The server accepts versions from the start of the current drawing phase through its latest version, up to the turn deadline.
+
+Match side numbers follow the REST snapshot (1 through 10, subject to each game’s limit). Hidden information must be filtered per recipient. For example, UNO hand cards, Mèo Nổ hands/peeks, or Draw & Guess secret words/close-guess notices must not be broadcast in a public room event.
 
 ### Ephemeral Drawing Events (`draw-and-guess`)
 
